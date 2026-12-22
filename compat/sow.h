@@ -1,0 +1,14 @@
+// Helpers for adding methods that Darling lacks.
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
+
+// Stored properties. KVO-compliant because the setters follow the standard naming.
+#define SOW_OBJECT(get, set) \
+    - (id)get { return objc_getAssociatedObject(self, @selector(get)); } \
+    - (void)set:(id)v { objc_setAssociatedObject(self, @selector(get), v, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+#define SOW_VALUE(type, get, set, initial) \
+    - (type)get { NSNumber *n = objc_getAssociatedObject(self, @selector(get)); return n ? (type)[n integerValue] : (initial); } \
+    - (void)set:(type)v { objc_setAssociatedObject(self, @selector(get), @((NSInteger)v), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+#define SOW_DOUBLE(get, set, initial) \
+    - (CGFloat)get { NSNumber *n = objc_getAssociatedObject(self, @selector(get)); return n ? [n doubleValue] : (initial); } \
+    - (void)set:(CGFloat)v { objc_setAssociatedObject(self, @selector(get), @(v), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }

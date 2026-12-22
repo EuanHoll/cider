@@ -1,0 +1,261 @@
+// Methods Darling has that behave differently from Apple's: replaced here, each calling the original where it can.
+#import "sow.h"
+
+#define REPLACE(cls, sel, imp) do { Method m = class_getInstanceMethod(objc_getClass(cls), sel_registerName(sel)); if (m) *(IMP *)&old_##imp = method_setImplementation(m, (IMP)imp); } while (0)
+
+// No image makes no representation, instead of a crash.
+static id (*old_repWithImage)(id, SEL, CGImageRef);
+static id repWithImage(id self, SEL s, CGImageRef image) { if (image) return old_repWithImage(self, s, image); [self release]; return nil; }
+static id (*old_imageWithImage)(id, SEL, CGImageRef, NSSize);
+static id imageWithImage(id self, SEL s, CGImageRef image, NSSize size) { return image ? old_imageWithImage(self, s, image, size) : [self initWithSize:size]; }
+
+// Toolbar items: constraints on a view's own size beat its intrinsic size, and a change of them lays the toolbar out again.
+@interface NSObject (Toolbar)
+- (NSView *)_contentView; - (void)_selectTextWithRange:(NSRange)r; - (NSSize)constrainedSize; - (NSSize)_viewSize; - (BOOL)_sizeFollowsView; - (id)_view; - (void)_toolbarSizeDidChangeFromOldHeight:(CGFloat)h; - (void)_itemViewIntrinsicSizeDidChange:(id)item;
+@end
+static NSSize (*old_viewSize)(id, SEL);
+static NSSize viewSize(id self, SEL s) {
+    NSSize size = old_viewSize(self, s); NSView *v = [self _contentView]; BOOL width = NO, height = NO;
+    for (NSLayoutConstraint *c in v.constraints) if (c.firstItem == v && !c.secondItem && c.active) { width |= c.firstAttribute == NSLayoutAttributeWidth; height |= c.firstAttribute == NSLayoutAttributeHeight; }
+    if (!width && !height) return size;
+    NSSize fitting = v.fittingSize;
+    if (width && fitting.width > 0) size.width = fitting.width;
+    if (height && fitting.height > 0) size.height = fitting.height;
+    return size;
+}
+static void (*old_itemConstraints)(NSView *, SEL);
+static void itemConstraints(NSView *self, SEL s) {
+    old_itemConstraints(self, s); static char last; Ivar v = class_getInstanceVariable(object_getClass(self), "_toolbarItem"); id item = v ? object_getIvar(self, v) : nil;
+    if (!item || ![item _sizeFollowsView]) return;
+    NSValue *was = objc_getAssociatedObject(self, &last), *is = [NSValue valueWithSize:[item _viewSize]]; if ([is isEqual:was]) return;
+    objc_setAssociatedObject(self, &last, is, OBJC_ASSOCIATION_RETAIN); if (was) [[item toolbar] _itemViewIntrinsicSizeDidChange:item];
+}
+// An item that wants a share of the window's width gets that, within its own limits, and may ask to be in the middle.
+@implementation NSToolbarItem (Compat)
+SOW_DOUBLE(preferredWidthRatio, setPreferredWidthRatio, 0)
+- (BOOL)wantsToBeCentered { return [objc_getAssociatedObject(self, @selector(wantsToBeCentered)) boolValue]; }
+- (void)setWantsToBeCentered:(BOOL)v { objc_setAssociatedObject(self, @selector(wantsToBeCentered), @(v), OBJC_ASSOCIATION_RETAIN); if (v && self.toolbar) self.toolbar.centeredItemIdentifier = self.itemIdentifier; }
+@end
+static CGFloat (*old_expandWidth)(NSToolbarItem *, SEL, CGFloat);
+static CGFloat expandWidth(NSToolbarItem *self, SEL s, CGFloat width) {
+    CGFloat ratio = self.preferredWidthRatio, bar = NSWidth([[(id)self.toolbar _view] bounds]);
+    return old_expandWidth(self, s, ratio > 0 && bar > 0 ? MIN(width, MAX(self.minSize.width, floor(ratio * bar))) : width);
+}
+static void (*old_setItemToolbar)(NSToolbarItem *, SEL, NSToolbar *);
+static void setItemToolbar(NSToolbarItem *self, SEL s, NSToolbar *t) { old_setItemToolbar(self, s, t); if (t && self.wantsToBeCentered) t.centeredItemIdentifier = self.itemIdentifier; }
+// The bar is as high as its highest item, also when that comes later.
+static void (*old_insertItem)(NSView *, SEL, id, NSInteger);
+static void insertItem(NSView *self, SEL s, id item, NSInteger i) { 
+    old_insertItem(self, s, item, i); CGFloat height = 0;
+    for (id each in [[(id)self toolbar] items]) if (![each isHidden]) height = MAX(height, [each constrainedSize].height);
+    if (self.window && !(self.window.styleMask & NSWindowStyleMaskFullSizeContentView) && !self.hidden && height > NSHeight(self.frame)) [self.window _toolbarSizeDidChangeFromOldHeight:NSHeight(self.frame)];
+}
+
+// A toolbar's items are asked for as items to insert; only the customization palette gets copies to show. And toolbars with the
+// same identifier follow each other's changes with items of their own, not when one of them just loads its items.
+@interface NSToolbar (Items)
+- (NSToolbarItem *)_itemForItemIdentifier:(NSString *)i willBeInsertedIntoToolbar:(BOOL)b; - (void)_insertItem:(id)item atIndex:(NSInteger)i; - (void)_removeItemAtIndex:(NSInteger)i;
+@end
+static int loadingItems;
+static NSArray *itemsWithIdentifiers(NSToolbar *self, SEL s, NSArray *identifiers) {
+    NSMutableArray *r = [NSMutableArray array];
+    for (NSString *i in identifiers) { id item = [self _itemForItemIdentifier:i willBeInsertedIntoToolbar:YES]; if (item) [r addObject:item]; }
+    return r;
+}
+static NSArray *allowedItems(NSToolbar *self, SEL s) {
+    NSMutableArray *r = [NSMutableArray array]; id d = self.delegate;
+    for (NSString *i in [d toolbarAllowedItemIdentifiers:self]) {
+        id item = [i hasPrefix:@"NSToolbar"] ? [self _itemForItemIdentifier:i willBeInsertedIntoToolbar:NO] : [d toolbar:self itemForItemIdentifier:i willBeInsertedIntoToolbar:NO]; if (item) [r addObject:item];
+    }
+    return r;
+}
+static void (*old_loadDefaults)(id, SEL); static void loadDefaults(id self, SEL s) { loadingItems++; old_loadDefaults(self, s); loadingItems--; }
+static void otherAdded(NSToolbar *self, SEL s, NSNotification *n) {
+    NSToolbar *other = n.object; if (loadingItems || other == self || ![other.identifier isEqualToString:self.identifier]) return;
+    NSInteger i = [n.userInfo[@"index"] integerValue]; id item = [self _itemForItemIdentifier:[n.userInfo[@"item"] itemIdentifier] willBeInsertedIntoToolbar:YES];
+    if (item && i <= self.items.count && self.items.count <= other.items.count) [self _insertItem:item atIndex:i];
+}
+static void otherRemoved(NSToolbar *self, SEL s, NSNotification *n) {
+    NSToolbar *other = n.object; if (loadingItems || other == self || ![other.identifier isEqualToString:self.identifier]) return;
+    NSInteger i = [n.userInfo[@"index"] integerValue]; NSString *name = [n.userInfo[@"item"] itemIdentifier];
+    if (i < self.items.count && [[self.items[i] itemIdentifier] isEqualToString:name]) [self _removeItemAtIndex:i];
+}
+
+// One frame that is not a number would stop the layout of the whole window.
+static CGFloat number(CGFloat v, CGFloat was) { return isfinite(v) ? v : isfinite(was) ? was : 0; }
+static void (*old_setFrameOrigin)(NSView *, SEL, NSPoint), (*old_setFrameSize)(NSView *, SEL, NSSize), (*old_setFrame)(NSView *, SEL, NSRect);
+static void complain(NSView *self, NSRect r) { static int n; if (n++ < 5) NSLog(@"frame %@ for %@ %@", NSStringFromRect(r), self, getenv("SOW_THROWS") ? [NSThread callStackSymbols] : @""); }
+static void setFrameOrigin(NSView *self, SEL s, NSPoint p) {
+    if (!isfinite(p.x) || !isfinite(p.y)) { complain(self, (NSRect){ p, NSZeroSize }); p = NSMakePoint(number(p.x, NSMinX(self.frame)), number(p.y, NSMinY(self.frame))); }
+    old_setFrameOrigin(self, s, p);
+}
+static void setFrameSize(NSView *self, SEL s, NSSize z) {
+    if (!isfinite(z.width) || !isfinite(z.height)) { complain(self, (NSRect){ NSZeroPoint, z }); z = NSMakeSize(number(z.width, NSWidth(self.frame)), number(z.height, NSHeight(self.frame))); }
+    old_setFrameSize(self, s, z);
+}
+static void setFrame(NSView *self, SEL s, NSRect r) {
+    if (!isfinite(r.origin.x + r.origin.y + r.size.width + r.size.height)) {
+        NSRect f = self.frame; complain(self, r); r = NSMakeRect(number(r.origin.x, f.origin.x), number(r.origin.y, f.origin.y), number(r.size.width, f.size.width), number(r.size.height, f.size.height));
+    }
+    old_setFrame(self, s, r);
+}
+
+// Since macOS 14 a view can show outside its superview, unless that clips. Here for views with a layer; others are drawn through their superview.
+// And a view that wasn't visible when it should have been drawn is drawn once it is, instead of never.
+static char undrawn;
+static NSRect (*old_visible)(NSView *, SEL);
+static NSRect visible(NSView *self, SEL s) {
+    NSView *v = self.superview; NSRect r = NSZeroRect;
+    if (!self.layer || !v) r = old_visible(self, s);
+    else if (!self.isHiddenOrHasHiddenAncestor) {
+        while (v.superview && v.layer && !v.clipsToBounds && !v.layer.masksToBounds && ![v isKindOfClass:[NSClipView class]]) v = v.superview;
+        r = NSIntersectionRect([self convertRect:v.visibleRect fromView:v], self.bounds);
+    }
+    if (!NSIsEmptyRect(r) && objc_getAssociatedObject(self, &undrawn)) {
+        objc_setAssociatedObject(self, &undrawn, nil, OBJC_ASSOCIATION_RETAIN); [self retain];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self setNeedsDisplay:YES]; [self release]; });
+    }
+    return r;
+}
+static void (*old_displayDirty)(NSView *, SEL);
+static void displayDirty(NSView *self, SEL s) {
+    if (self.needsDisplay && !NSIsEmptyRect(self.bounds) && NSIsEmptyRect(self.visibleRect)) objc_setAssociatedObject(self, &undrawn, @YES, OBJC_ASSOCIATION_RETAIN);
+    old_displayDirty(self, s);
+}
+
+// A click in a text field edits it; it is not a press of a button that sends the action.
+static void (*old_controlMouseDown)(NSControl *, SEL, NSEvent *);
+static void controlMouseDown(NSControl *self, SEL s, NSEvent *e) {
+    if (![self isKindOfClass:[NSTextField class]] || !([(NSTextField *)self isEditable] || [(NSTextField *)self isSelectable])) return old_controlMouseDown(self, s, e);
+    if (self.currentEditor) return [self.currentEditor mouseDown:e];
+    // A subclass can leave opening the editor to the click (the address field does): then all of the text is selected.
+    if (self.window.firstResponder == self) [(id)self _selectTextWithRange:NSMakeRange(0, self.stringValue.length)];
+}
+
+// A text field's text is at the top, also in a view whose coordinates start at the bottom. And a cell that moves its drawing rectangle moves the text.
+static void (*old_drawInterior)(NSTextFieldCell *, SEL, NSRect, NSView *);
+static void drawInterior(NSTextFieldCell *self, SEL s, NSRect f, NSView *v) {
+    CGFloat height = v && !v.isFlipped ? [self cellSizeForBounds:f].height : 0;
+    if (height > 0 && height < NSHeight(f)) { f.origin.y = NSMaxY(f) - height; f.size.height = height; }
+    old_drawInterior(self, s, f, v);
+}
+static NSRect (*old_titleRect)(NSTextFieldCell *, SEL, NSRect);
+static NSRect titleRect(NSTextFieldCell *self, SEL s, NSRect f) {
+    static IMP plain; if (!plain) plain = class_getMethodImplementation([NSTextFieldCell class], @selector(drawingRectForBounds:));
+    static BOOL busy; if (busy || class_getMethodImplementation(object_getClass(self), @selector(drawingRectForBounds:)) == plain) return old_titleRect(self, s, f);
+    busy = YES; NSRect r = [self drawingRectForBounds:f]; busy = NO; return r;
+}
+
+// The text the address field shows while it is not edited is only a label: a click goes to the field around it.
+static id (*old_initInterior)(NSTextField *, SEL, NSRect, id);
+static BOOL (*old_never)(id, SEL); static BOOL never(id self, SEL s) { return NO; }  // on macOS a text field can fill its layer without drawing
+static id initInterior(NSTextField *self, SEL s, NSRect f, id field) { self = old_initInterior(self, s, f, field); self.selectable = NO; return self; }
+
+// Where some characters of a text field are. Safari's own version asks AppKit for the cell's text layout, which Darling doesn't share.
+static NSRect (*old_characterRect)(NSTextField *, SEL, NSRange);
+static NSRect characterRect(NSTextField *self, SEL s, NSRange r) {
+    NSAttributedString *t = self.attributedStringValue; NSRect b = [self.cell titleRectForBounds:self.bounds]; if (NSMaxRange(r) > t.length) return NSZeroRect;
+    NSSize size = [t attributedSubstringFromRange:r].size; b.origin.x += [t attributedSubstringFromRange:NSMakeRange(0, r.location)].size.width; b.size = size; return b;
+}
+
+// While a window changes its first responder, views ask it which one is next and whether a click caused it.
+static id next; static BOOL byMouse;
+static BOOL (*old_makeFirst)(NSWindow *, SEL, id);
+static BOOL makeFirst(NSWindow *self, SEL s, id r) {
+    id was = next; BOOL wasMouse = byMouse; next = r ?: self; byMouse = [NSApp currentEvent].type == NSEventTypeLeftMouseDown;
+    BOOL done = old_makeFirst(self, s, r); next = was; byMouse = wasMouse; return done;
+}
+@implementation NSWindow (FirstResponder)
+- (id)_newFirstResponderAfterResigning { return next; }
+- (BOOL)_makingFirstResponderForMouseDown { return byMouse; }
+@end
+@implementation NSEvent (Compat)
+- (BOOL)_isSynthesizedKeyEvent { return NO; }
+@end
+
+// +setCellClass: also counts for the classes that have a +cellClass of their own (NSTextField, NSButton, ...).
+static void setCellClass(Class self, SEL s, Class cell) { class_replaceMethod(object_getClass((id)self), @selector(cellClass), imp_implementationWithBlock(^Class(id me) { return cell; }), "#@:"); }
+
+// Shortens a string to a width. Safari's own version puts a CTLine together from runs, which Darling's CoreText cannot do.
+static IMP old_shortened;
+static NSString *shortened(NSString *self, SEL _cmd, NSFont *font, CGFloat width, NSLineBreakMode mode) {
+    NSDictionary *a = font ? @{NSFontAttributeName: font} : @{};
+    if (mode < NSLineBreakByTruncatingHead || [self sizeWithAttributes:a].width <= width) return self;
+    NSString *best = @"…"; NSUInteger low = 0, high = self.length;
+    while (low < high) { // the most characters that still fit
+        NSUInteger n = (low + high + 1) / 2, head = mode == NSLineBreakByTruncatingHead ? 0 : mode == NSLineBreakByTruncatingMiddle ? (n + 1) / 2 : n, tail = n - head;
+        if (head) head = [self rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, head)].length;
+        NSUInteger from = self.length - tail; if (tail) from = [self rangeOfComposedCharacterSequenceAtIndex:from].location;
+        NSString *s = [NSString stringWithFormat:@"%@…%@", [self substringToIndex:head], [self substringFromIndex:from]];
+        if ([s sizeWithAttributes:a].width <= width) { best = s; low = n; } else high = n - 1;
+    }
+    return best;
+}
+
+
+// A new collection view item has its view, and so everything its viewDidLoad sets up, before it is handed out to be filled.
+static id (*old_makeItem)(id, SEL, id, id);
+static id makeItem(id self, SEL s, id identifier, NSIndexPath *path) { NSCollectionViewItem *item = old_makeItem(self, s, identifier, path); [item view]; return item; }
+
+// A view controller that names no nib uses the one named after its class, from the app or from its framework. Without one it gets an empty view instead of an exception.
+static void (*old_loadView)(id, SEL);
+static void loadView(NSViewController *self, SEL s) {
+    if (self.nibName) {
+        NSBundle *app = [NSBundle mainBundle];  // Safari's own classes name its framework for nibs that are in the app
+        if (![self.nibBundle ?: app pathForResource:self.nibName ofType:@"nib"] && [app pathForResource:self.nibName ofType:@"nib"])
+            object_setIvar(self, class_getInstanceVariable([NSViewController class], "_nibBundle"), [app retain]);
+        return old_loadView(self, s);
+    }
+    for (Class c = [self class]; c && c != [NSViewController class]; c = [c superclass]) {
+        NSString *name = [NSStringFromClass(c) componentsSeparatedByString:@"."].lastObject;
+        for (NSBundle *b in @[ self.nibBundle ?: [NSBundle mainBundle], [NSBundle bundleForClass:c] ])
+            if ([b pathForResource:name ofType:@"nib"] && [b loadNibNamed:name owner:self topLevelObjects:nil]) return;
+    }
+    self.view = [[NSView new] autorelease];
+}
+
+// A view controller that is itself an object in a nib, with its view connected there, is told that the view has loaded.
+static int loadingKey;
+static NSView *(*old_controllerView)(id, SEL);
+static NSView *controllerView(NSViewController *self, SEL s) {
+    if (self.isViewLoaded) return old_controllerView(self, s);
+    objc_setAssociatedObject(self, &loadingKey, @YES, OBJC_ASSOCIATION_RETAIN); // now viewDidLoad comes from the old -view
+    NSView *v = old_controllerView(self, s); objc_setAssociatedObject(self, &loadingKey, nil, OBJC_ASSOCIATION_RETAIN); return v;
+}
+@interface NSViewController (SOWAwake) @end
+@implementation NSViewController (SOWAwake)
+- (void)awakeFromNib { [super awakeFromNib]; if (self.isViewLoaded && !objc_getAssociatedObject(self, &loadingKey)) [self viewDidLoad]; }
+@end
+
+__attribute__((constructor)) static void install(void) {
+    REPLACE("NSString", "safari_stringWithFont:forWidth:lineBreakMode:", shortened);
+    REPLACE("NSCollectionView", "makeItemWithIdentifier:forIndexPath:", makeItem);
+    REPLACE("NSViewController", "loadView", loadView);
+    REPLACE("NSViewController", "view", controllerView);
+    REPLACE("NSBitmapImageRep", "initWithCGImage:", repWithImage);
+    REPLACE("NSImage", "initWithCGImage:size:", imageWithImage);
+    method_setImplementation(class_getClassMethod([NSControl class], @selector(setCellClass:)), (IMP)setCellClass);
+    REPLACE("NSWindow", "makeFirstResponder:", makeFirst);
+    static IMP old_itemsWithIdentifiers, old_allowedItems, old_otherAdded, old_otherRemoved;
+    REPLACE("NSToolbar", "_itemsWithIdentifiers:", itemsWithIdentifiers);
+    REPLACE("NSToolbar", "_allowedToolbarItems", allowedItems);
+    REPLACE("NSToolbar", "loadDefaultItemsIfNeeded", loadDefaults);
+    REPLACE("NSToolbar", "toolbarWillAddItem:", otherAdded);
+    REPLACE("NSToolbar", "toolbarDidRemoveItem:", otherRemoved);
+    REPLACE("NSToolbarItem", "_expandWidth:", expandWidth);
+    REPLACE("NSToolbarItem", "_setToolbar:", setItemToolbar);
+    REPLACE("NSView", "setFrameOrigin:", setFrameOrigin);
+    REPLACE("NSView", "setFrameSize:", setFrameSize);
+    REPLACE("NSView", "setFrame:", setFrame);
+    REPLACE("NSView", "calculateVisibleRect", visible);
+    REPLACE("NSView", "_displayIfNeededWithoutViewWillDraw", displayDirty);
+    REPLACE("NSControl", "mouseDown:", controlMouseDown);
+    REPLACE("NSTextField", "safari_boundingRectForCharacterRange:", characterRect);
+    REPLACE("NSTextFieldCell", "drawInteriorWithFrame:inView:", drawInterior);
+    REPLACE("NSTextFieldCell", "titleRectForBounds:", titleRect);
+    REPLACE("InteriorUnifiedField", "wantsUpdateLayer", never);
+    REPLACE("InteriorUnifiedField", "initWithFrame:unifiedField:", initInterior);
+    REPLACE("NSToolbarItem", "_viewSize", viewSize);
+    REPLACE("NSToolbarItemView", "updateConstraintsForSubtreeIfNeeded", itemConstraints);
+    REPLACE("NSToolbarView", "_insertItem:atIndex:", insertItem);
+}

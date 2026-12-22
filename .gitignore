@@ -1,0 +1,5 @@
+build/
+*.dmg
+*.pkg
+*.dylib
+__pycache__/

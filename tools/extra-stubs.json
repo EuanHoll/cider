@@ -1,0 +1,4 @@
+{
+  "/System/Library/Frameworks/Accounts.framework/Versions/A/Accounts": ["_OBJC_CLASS_$_ACMonitoredAccountStore"],
+  "/System/Library/PrivateFrameworks/AppleMediaServices.framework/Versions/A/AppleMediaServices": ["_OBJC_CLASS_$_AMSMediaTask"]
+}
