@@ -47,10 +47,13 @@ static void inset(NSScrollView *v) {
     NSEdgeInsets now = v.contentInsets, want = v.safeAreaInsets; NSClipView *c = v.contentView; CGFloat y = NSMinY(c.bounds);
     if (!NSEdgeInsetsEqual(now, want)) v.contentInsets = want;
     // Until somebody scrolls it, it stays at the top.
-    if (!c.documentView || !c.isFlipped || y == -want.top || (y != -now.top && (y != 0 || objc_getAssociatedObject(v, &kScrolled)))) return;
+    if (!c.documentView || !c.isFlipped || y == -want.top || (y != -now.top && (y > 0 || objc_getAssociatedObject(v, &kScrolled)))) return;
     [c scrollToPoint:NSMakePoint(NSMinX(c.bounds), -want.top)]; [v reflectScrolledClipView:c];
 }
-static void tileScroll(NSScrollView *self, SEL s) { old_tileScroll(self, s); inset(self); }
+static void tileScroll(NSScrollView *self, SEL s) {
+    static int deep; if (deep > 6) return;  // a scroller and the list next to it can make each other come and go forever
+    deep++; old_tileScroll(self, s); deep--; inset(self);
+}
 static void (*old_wheel)(NSScrollView *, SEL, NSEvent *);
 static void wheel(NSScrollView *self, SEL s, NSEvent *e) { objc_setAssociatedObject(self, &kScrolled, @YES, OBJC_ASSOCIATION_RETAIN); old_wheel(self, s, e); }
 static void (*old_setDocument)(NSScrollView *, SEL, NSView *);

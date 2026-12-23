@@ -1,4 +1,6 @@
 {
   "/System/Library/Frameworks/Accounts.framework/Versions/A/Accounts": ["_OBJC_CLASS_$_ACMonitoredAccountStore"],
-  "/System/Library/PrivateFrameworks/AppleMediaServices.framework/Versions/A/AppleMediaServices": ["_OBJC_CLASS_$_AMSMediaTask"]
+  "/System/Library/PrivateFrameworks/AppleMediaServices.framework/Versions/A/AppleMediaServices": ["_OBJC_CLASS_$_AMSMediaTask"],
+  "/System/Library/Frameworks/Security.framework/Versions/A/Security": ["_SecIdentityCopyApplicationPreferenceItemURLs"],
+  "/System/Library/Frameworks/LinkPresentation.framework/Versions/A/LinkPresentation": ["_OBJC_CLASS_$_LPLinkView", "_OBJC_CLASS_$_LPImage"]
 }

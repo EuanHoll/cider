@@ -8,3 +8,6 @@ PROVIDE(const char *, containerPath, "_container_get_path", (void *container)) {
     snprintf(path, sizeof path, "%s/Library/Containers", home && *home ? home : "/var/root"); mkdir(path, 0700);
     snprintf(path, sizeof path, "%s/Library/Containers/%s", home && *home ? home : "/var/root", getprogname()); mkdir(path, 0700); return path;
 }
+// Safari's sandbox broker hands out permission for the Develop menu. Darling makes such a token only without naming the receiving process.
+extern char *sandbox_extension_issue_generic(const char *class, unsigned flags); typedef struct { unsigned v[8]; } SOWAuditToken;
+PROVIDE(char *, issueGeneric, "_sandbox_extension_issue_generic_to_process", (const char *class, unsigned flags, SOWAuditToken process)) { return sandbox_extension_issue_generic(class, flags); }

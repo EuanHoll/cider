@@ -11,7 +11,7 @@ static id imageWithImage(id self, SEL s, CGImageRef image, NSSize size) { return
 
 // Toolbar items: constraints on a view's own size beat its intrinsic size, and a change of them lays the toolbar out again.
 @interface NSObject (Toolbar)
-- (NSView *)_contentView; - (void)_selectTextWithRange:(NSRange)r; - (NSSize)constrainedSize; - (NSSize)_viewSize; - (BOOL)_sizeFollowsView; - (id)_view; - (void)_toolbarSizeDidChangeFromOldHeight:(CGFloat)h; - (void)_itemViewIntrinsicSizeDidChange:(id)item;
+- (NSView *)_contentView; - (void)_selectTextWithRange:(NSRange)r; - (NSSize)constrainedSize; - (NSSize)_viewSize; - (BOOL)_sizeFollowsView; - (id)_view; - (void)_toolbarSizeDidChangeFromOldHeight:(CGFloat)h; - (void)_itemViewIntrinsicSizeDidChange:(id)item; - (void)layoutFrameSizeWithWidth:(CGFloat)w;
 @end
 static NSSize (*old_viewSize)(id, SEL);
 static NSSize viewSize(id self, SEL s) {
@@ -81,6 +81,23 @@ static void otherRemoved(NSToolbar *self, SEL s, NSNotification *n) {
     if (i < self.items.count && [[self.items[i] itemIdentifier] isEqualToString:name]) [self _removeItemAtIndex:i];
 }
 
+// In a window whose content reaches under the toolbar, a change of toolbars (also in another window) put the bar above the window, and made
+// the window taller: a browser window came back 52 points higher than it was left.
+static void (*old_barSize)(NSWindow *, SEL, CGFloat);
+static void barSize(NSWindow *self, SEL s, CGFloat was) {
+    if (!(self.styleMask & NSWindowStyleMaskFullSizeContentView)) return old_barSize(self, s, was);
+    if (!self.toolbar) return; [(id)self.toolbar layoutFrameSizeWithWidth:NSWidth(self.contentView.superview.bounds)];
+    NSView *bar = [(id)self.toolbar _view]; [bar setFrameOrigin:NSMakePoint(NSMinX(bar.frame), NSMaxY(self.contentView.frame) - NSHeight(bar.frame))];
+}
+
+// A web page's scroll bar is a layer whose top is at 0; its picture was drawn upside down there.
+static void (*old_drawScroller)(id, SEL, CALayer *, CGContextRef);
+static void drawScroller(id self, SEL s, CALayer *l, CGContextRef c) {
+    CGContextSaveGState(c);
+    if ([l contentsAreFlipped]) { CGContextTranslateCTM(c, 0, CGRectGetMinY(l.bounds) + CGRectGetMaxY(l.bounds)); CGContextScaleCTM(c, 1, -1); }
+    old_drawScroller(self, s, l, c); CGContextRestoreGState(c);
+}
+
 // One frame that is not a number would stop the layout of the whole window.
 static CGFloat number(CGFloat v, CGFloat was) { return isfinite(v) ? v : isfinite(was) ? was : 0; }
 static void (*old_setFrameOrigin)(NSView *, SEL, NSPoint), (*old_setFrameSize)(NSView *, SEL, NSSize), (*old_setFrame)(NSView *, SEL, NSRect);
@@ -138,6 +155,19 @@ static void drawInterior(NSTextFieldCell *self, SEL s, NSRect f, NSView *v) {
     CGFloat height = v && !v.isFlipped ? [self cellSizeForBounds:f].height : 0;
     if (height > 0 && height < NSHeight(f)) { f.origin.y = NSMaxY(f) - height; f.size.height = height; }
     old_drawInterior(self, s, f, v);
+}
+// A text field nobody gave a font has the system font; without one its text is drawn in Helvetica.
+static NSFont *(*old_cellFont)(NSCell *, SEL);
+static NSFont *cellFont(NSCell *self, SEL s) { return old_cellFont(self, s) ?: ([self isKindOfClass:[NSTextFieldCell class]] ? [NSFont systemFontOfSize:13] : nil); }
+// Attributed text takes the field's font where it has none of its own.
+static NSAttributedString *(*old_text)(NSTextFieldCell *, SEL);
+static NSAttributedString *text(NSTextFieldCell *self, SEL s) {
+    NSAttributedString *a = old_text(self, s); __block BOOL bare = NO; if (!a.length) return a;
+    [a enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, a.length) options:0 usingBlock:^(id f, NSRange r, BOOL *stop) { if (!f) bare = *stop = YES; }];
+    if (!bare) return a;
+    NSMutableAttributedString *m = [[a mutableCopy] autorelease]; NSFont *own = self.font;
+    [a enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, a.length) options:0 usingBlock:^(id f, NSRange r, BOOL *stop) { if (!f) [m addAttribute:NSFontAttributeName value:own range:r]; }];
+    return m;
 }
 static NSRect (*old_titleRect)(NSTextFieldCell *, SEL, NSRect);
 static NSRect titleRect(NSTextFieldCell *self, SEL s, NSRect f) {
@@ -204,6 +234,8 @@ static void loadView(NSViewController *self, SEL s) {
         NSBundle *app = [NSBundle mainBundle];  // Safari's own classes name its framework for nibs that are in the app
         if (![self.nibBundle ?: app pathForResource:self.nibName ofType:@"nib"] && [app pathForResource:self.nibName ofType:@"nib"])
             object_setIvar(self, class_getInstanceVariable([NSViewController class], "_nibBundle"), [app retain]);
+        // Darling's spelling panel has no nib. WebKit asks for the panel for each menu shortcut on a page; the exception ended Ctrl+R, Ctrl+M and others.
+        if ([self isKindOfClass:objc_getClass("NSSpellingViewController")]) { self.view = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 200)] autorelease]; return; }
         return old_loadView(self, s);
     }
     for (Class c = [self class]; c && c != [NSViewController class]; c = [c superclass]) {
@@ -227,11 +259,26 @@ static NSView *controllerView(NSViewController *self, SEL s) {
 - (void)awakeFromNib { [super awakeFromNib]; if (self.isViewLoaded && !objc_getAssociatedObject(self, &loadingKey)) [self viewDidLoad]; }
 @end
 
+// Safari's sidebar asks for rows whose title it does not have yet; an exception there stops the rest of the sidebar from being drawn.
+static void (*old_setString)(id, SEL, NSString *);
+static void setString(id self, SEL s, NSString *t) { old_setString(self, s, t ?: @""); }
+
+// On macOS the new key window is already NSApp's when it is told. Safari's windows look there, and give the focus back to the one they find,
+// which here was the previous one: after Settings had been open no other window got the keyboard again.
+@interface NSApplication (KeyWindow) - (void)_setKeyWindow:(NSWindow *)w; @end
+static void (*old_becomeKey)(NSWindow *, SEL);
+static void becomeKey(NSWindow *self, SEL s) {
+    NSWindow *before = [[NSApp.keyWindow retain] autorelease]; if (before == self) before = nil;
+    if (before) [NSApp _setKeyWindow:nil];
+    old_becomeKey(self, s); [before resignKeyWindow];
+}
+
 __attribute__((constructor)) static void install(void) {
     REPLACE("NSString", "safari_stringWithFont:forWidth:lineBreakMode:", shortened);
     REPLACE("NSCollectionView", "makeItemWithIdentifier:forIndexPath:", makeItem);
     REPLACE("NSViewController", "loadView", loadView);
     REPLACE("NSViewController", "view", controllerView);
+    REPLACE("Window", "becomeKeyWindow", becomeKey);
     REPLACE("NSBitmapImageRep", "initWithCGImage:", repWithImage);
     REPLACE("NSImage", "initWithCGImage:size:", imageWithImage);
     method_setImplementation(class_getClassMethod([NSControl class], @selector(setCellClass:)), (IMP)setCellClass);
@@ -240,6 +287,8 @@ __attribute__((constructor)) static void install(void) {
     REPLACE("NSToolbar", "_itemsWithIdentifiers:", itemsWithIdentifiers);
     REPLACE("NSToolbar", "_allowedToolbarItems", allowedItems);
     REPLACE("NSToolbar", "loadDefaultItemsIfNeeded", loadDefaults);
+    REPLACE("NSScrollerImp", "drawLayer:inContext:", drawScroller);
+    REPLACE("NSWindow", "_toolbarSizeDidChangeFromOldHeight:", barSize);
     REPLACE("NSToolbar", "toolbarWillAddItem:", otherAdded);
     REPLACE("NSToolbar", "toolbarDidRemoveItem:", otherRemoved);
     REPLACE("NSToolbarItem", "_expandWidth:", expandWidth);
@@ -253,6 +302,9 @@ __attribute__((constructor)) static void install(void) {
     REPLACE("NSTextField", "safari_boundingRectForCharacterRange:", characterRect);
     REPLACE("NSTextFieldCell", "drawInteriorWithFrame:inView:", drawInterior);
     REPLACE("NSTextFieldCell", "titleRectForBounds:", titleRect);
+    REPLACE("NSCell", "font", cellFont);
+    REPLACE("NSTextFieldCell", "attributedStringValue", text);
+    REPLACE("NSTextField", "setStringValue:", setString);
     REPLACE("InteriorUnifiedField", "wantsUpdateLayer", never);
     REPLACE("InteriorUnifiedField", "initWithFrame:unifiedField:", initInterior);
     REPLACE("NSToolbarItem", "_viewSize", viewSize);

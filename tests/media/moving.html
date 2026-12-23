@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8><title>Moving</title><link rel=icon href=icon.ico>
+<style>body{font:12px sans-serif;margin:8px;background:#dde}figure{display:inline-block;margin:4px;text-align:center}img{display:block;width:160px;height:120px;background:#999}</style>
+<p>These move: <div id=a></div><p>These arrive over five seconds, piece by piece: <div id=b></div><pre id=log></pre><script src=report.js></script>
+<script>
+const put = (box, names) => { for (const n of names) { const f = document.createElement('figure'), i = new Image; i.src = n; f.append(i, n); box.append(f) } }
+put(a, ['anim.webp', 'anim.avif', 'anim.png', 'anim.gif', 'over.gif'])
+put(b, ['lossy.webp', 'lossless.webp', 'still.avif', 'baseline.jpg', 'progressive.jpg', 'base.png', 'still.gif'].map(n => n + '?slow'))
+// what a picture request says it takes
+const c = document.createElement('img'); c.src = 'plain.svg?1'; b.append(c)
+say("playing")
+Promise.all([...b.querySelectorAll('img')].map(i => new Promise(d => { i.onload = () => d(''); i.onerror = () => d(i.src + ' failed') }))).then(all => { say(all.filter(Boolean).join(", ") || "all arrived"); setTimeout(() => say("DONE"), 500) })
+</script>

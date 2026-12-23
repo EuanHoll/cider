@@ -24,8 +24,34 @@ static void (*old_setMin)(NSSplitViewItem *, SEL, CGFloat); static void setMin(N
 static void (*old_setMax)(NSSplitViewItem *, SEL, CGFloat); static void setMax(NSSplitViewItem *self, SEL s, CGFloat v) { old_setMax(self, s, v); limit(self, self._existingHostView); }
 static void (*old_hid)(NSSplitViewItem *, SEL, BOOL); static void hid(NSSplitViewItem *self, SEL s, BOOL v) { old_hid(self, s, v); limit(self, self._existingHostView); }
 
+// AppKit tells the controller before, while and after an item opens or closes; Safari takes away the picture it lays over the page
+// meanwhile only when it hears of the end.
+@interface NSSplitViewController (SOWChanges)
+- (void)splitViewItem:(NSSplitViewItem *)i willChangeCollapsed:(BOOL)c animated:(BOOL)a; - (void)splitViewItem:(NSSplitViewItem *)i isChangingCollapsed:(BOOL)c animated:(BOOL)a; - (void)splitViewItem:(NSSplitViewItem *)i didChangeCollapsed:(BOOL)c animated:(BOOL)a;
+@end
+@implementation NSSplitViewController (SOWChanges)
+- (void)splitViewItem:(NSSplitViewItem *)i willChangeCollapsed:(BOOL)c animated:(BOOL)a {}
+- (void)splitViewItem:(NSSplitViewItem *)i isChangingCollapsed:(BOOL)c animated:(BOOL)a {}
+- (void)splitViewItem:(NSSplitViewItem *)i didChangeCollapsed:(BOOL)c animated:(BOOL)a {}
+@end
+static char kAnimated;
+static id (*old_animator)(NSSplitViewItem *, SEL);
+static id animator(NSSplitViewItem *self, SEL s) { objc_setAssociatedObject(self, &kAnimated, @YES, OBJC_ASSOCIATION_RETAIN); return old_animator(self, s); }
+static void (*old_setCollapsed)(NSSplitViewItem *, SEL, BOOL);
+static void setCollapsed(NSSplitViewItem *self, SEL s, BOOL v) {
+    BOOL animated = objc_getAssociatedObject(self, &kAnimated) != nil; objc_setAssociatedObject(self, &kAnimated, nil, OBJC_ASSOCIATION_RETAIN);
+    NSSplitView *view = (id)self._existingHostView.superview; NSSplitViewController *c = [view isKindOfClass:[NSSplitView class]] ? (id)view.delegate : nil;
+    if (self.collapsed == v || ![c isKindOfClass:[NSSplitViewController class]]) { old_setCollapsed(self, s, v); return; }
+    [c splitViewItem:self willChangeCollapsed:v animated:animated];
+    old_setCollapsed(self, s, v);
+    [c splitViewItem:self isChangingCollapsed:v animated:animated]; [view.window layoutIfNeeded];
+    if (animated) dispatch_async(dispatch_get_main_queue(), ^{ [c splitViewItem:self didChangeCollapsed:v animated:YES]; }); else [c splitViewItem:self didChangeCollapsed:v animated:NO];
+}
+
 __attribute__((constructor)) static void install(void) {
     REPLACE("NSSplitViewItem", "_hostView", hostView);
+    REPLACE("NSSplitViewItem", "animator", animator);
+    REPLACE("NSSplitViewItem", "setCollapsed:", setCollapsed);
     REPLACE("NSSplitViewItem", "setMinimumThickness:", setMin);
     REPLACE("NSSplitViewItem", "setMaximumThickness:", setMax);
     REPLACE("NSSplitViewItem", "_hostViewDidSetHidden:", hid);

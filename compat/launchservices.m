@@ -28,3 +28,22 @@ static CFURLRef defaultApplication(CFURLRef url, UInt32 roles, CFErrorRef *error
     return LSCopyDefaultApplicationURLForURL(url, roles, error);
 }
 __attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } iDefault = { (void *)defaultApplication, (void *)LSCopyDefaultApplicationURLForURL };
+
+// Safari registers itself at each start and would wait seconds for a service that has only just been started; nothing uses the answer.
+extern SInt32 LSRegisterURL(CFURLRef, Boolean);
+static SInt32 registerURL(CFURLRef url, Boolean update) {
+    if (![[[(NSURL *)url path] stringByStandardizingPath] isEqual:[[NSBundle mainBundle] bundlePath]]) return LSRegisterURL(url, update);
+    CFRetain(url); dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ LSRegisterURL(url, update); CFRelease(url); }); return 0;
+}
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } iRegister = { (void *)registerURL, (void *)LSRegisterURL };
+
+// Safari is started directly, so no launch service sends it the first event ("open"), for which AppKit waits 2.5 seconds.
+// AppKit skips the wait when this variable says there is no server; it is set for that moment only, others read it too.
+static BOOL (*old_openArguments)(id, SEL, NSArray *); static void (*old_initialEvent)(id, SEL, int, NSArray *);
+static BOOL openArguments(id self, SEL s, NSArray *paths) { BOOL r = old_openArguments(self, s, paths); setenv("SCDontUseServer", "1", 1); return r; }
+static void initialEvent(id self, SEL s, int kind, NSArray *paths) { unsetenv("SCDontUseServer"); old_initialEvent(self, s, kind, paths); }
+__attribute__((constructor)) static void skipFirstEvent(void) {
+    Class c = objc_getClass("NSApplication"); Method open = class_getInstanceMethod(c, sel_registerName("_openArgumentDocuments:")), first = class_getInstanceMethod(c, sel_registerName("_handleInitialEvent:paths:"));
+    if (!open || !first || getenv("SCDontUseServer")) return;
+    old_openArguments = (void *)method_setImplementation(open, (IMP)openArguments); old_initialEvent = (void *)method_setImplementation(first, (IMP)initialEvent);
+}

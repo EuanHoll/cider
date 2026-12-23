@@ -1,0 +1,3 @@
+# Where Apple has the images that a package can be made for: SHA-256, address on Apple's server. pack-mac.sh puts the address into made-for.txt
+# and the first page of the setup program links to it, because Apple's own page only shows the newest release. A new image needs a new line here.
+05753d5f23bacf2d81dfb9383907f99422b4672f17ee8e0a1345eb2e5188d452 https://secure-appldnld.apple.com/STP/142-81607-20261217-96e01198-321a-4189-b3fe-d0cac937b433/SafariTechnologyPreview.dmg

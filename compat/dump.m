@@ -55,6 +55,19 @@ __attribute__((constructor)) static void dumpToolbars(void) {
     });
 }
 
+// Which stored properties of an object, or of the objects it holds, name this view.
+static void holders(id o, id view, int deep, NSString *path) {
+    for (Class c = o ? object_getClass(o) : Nil; c && strncmp(class_getName(c), "NSObject", 9); c = class_getSuperclass(c)) {
+        unsigned n = 0; Ivar *list = class_copyIvarList(c, &n);
+        for (unsigned i = 0; i < n; i++) {
+            const char *t = ivar_getTypeEncoding(list[i]); if (!t || t[0] != '@' || t[1] == '?') continue;
+            id v = *(id *)((char *)o + ivar_getOffset(list[i])); NSString *p = [path stringByAppendingFormat:@".%s", ivar_getName(list[i])];
+            if (v == view) NSLog(@"[event]   held by %@", p);
+            else if (v && deep && !strncmp(t, "@\"", 2) && [p rangeOfString:@"ontroller" options:0 range:NSMakeRange(path.length, p.length - path.length)].length) holders(v, view, deep - 1, p);
+        }
+        free(list);
+    }
+}
 // SOW_DUMP=@events: which window and first responder get each click and key, and each change of first responder.
 static void (*oldSend)(NSWindow *, SEL, NSEvent *); static BOOL (*oldFirst)(NSWindow *, SEL, id);
 static void sendEvent(NSWindow *self, SEL s, NSEvent *e) {
@@ -65,6 +78,10 @@ static void sendEvent(NSWindow *self, SEL s, NSEvent *e) {
     }
     if (down) for (NSView *v = [self.contentView.superview hitTest:[self.contentView.superview convertPoint:e.locationInWindow fromView:nil]]; v; v = v.superview)
         NSLog(@"[event]   in %@ %@ editable %d selectable %d enabled %d", [v class], NSStringFromRect(v.frame), [v respondsToSelector:@selector(isEditable)] && [(id)v isEditable], [v respondsToSelector:@selector(isSelectable)] && [(id)v isSelectable], [v respondsToSelector:@selector(isEnabled)] && [(id)v isEnabled]);
+    if (down) {
+        NSView *hit = [self.contentView.superview hitTest:e.locationInWindow];
+        if ([hit class] == [NSView class]) { holders(self.windowController, hit, 2, @"window controller"); for (NSResponder *r = hit; r; r = r.nextResponder) if ([r isKindOfClass:[NSViewController class]]) holders(r, hit, 1, NSStringFromClass([r class])); }
+    }
     oldSend(self, s, e);
 }
 static BOOL first(NSWindow *self, SEL s, id r) { BOOL ok = oldFirst(self, s, r); NSLog(@"[event] first responder %@ -> %d, now %@", [r class], ok, [self.firstResponder class]); return ok; }

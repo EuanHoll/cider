@@ -15,7 +15,8 @@ static dispatch_queue_t my_create_wt(const char *l, dispatch_queue_attr_t a, dis
 static void my_sync(dispatch_queue_t q, dispatch_block_t b) { if (!q) LOG("dispatch_sync(NULL)%s", ""); dispatch_sync(q, b); }
 static uint32_t my_notify(const char *n, int *t, dispatch_queue_t q, notify_handler_t h) { uint32_t r = notify_register_dispatch(n, t, q, h); LOG("notify_register_dispatch(%s, queue %p) = %u", n, (void *)q, r); return r; }
 extern void SOWDisableUnsupported(void);
-static void *my_dlopen(const char *p, int m) { void *r = dlopen(p, m);
+extern void SOWMediaOpened(const char *);
+static void *my_dlopen(const char *p, int m) { void *r = dlopen(p, m); if (r) SOWMediaOpened(p);
     if (!r && p && strstr(p, "/libFontRegistry.dylib")) r = dlopen("/usr/local/lib/libsafari_soft.dylib", m);  // WebKit stops without it; stubs/soft.m
     if (r) SOWDisableUnsupported(); if (!r) LOG("dlopen(%s) failed", p); return r; }
 INTERPOSE(my_create, dispatch_queue_create);

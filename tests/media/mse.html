@@ -1,0 +1,17 @@
+<!doctype html><meta charset=utf-8><title>MSE</title><style>body{font:11px sans-serif;margin:6px}video{width:480px;height:270px;background:#444}</style>
+<video id=v muted autoplay playsinline></video><pre id=log></pre><script src=report.js></script>
+<script>
+// Feeds a file in pieces through MediaSource. mse-frag.mp4, mse-fraghevc.mp4, mse-fragav1.mp4 or mse-vp9.webm; pieces of 100 KB cut boxes and samples anywhere.
+const f = location.pathname.slice(5), type = /webm/.test(f) ? 'video/webm; codecs="vp9, opus"' : `video/mp4; codecs="${/hevc/.test(f) ? 'hvc1.1.6.L63.90' : /av1/.test(f) ? 'av01.0.01M.08' : 'avc1.64001e'}, mp4a.40.2"`, M = window.ManagedMediaSource || window.MediaSource
+say('type supported:', M.isTypeSupported(type)); const m = new M; v.disableRemotePlayback = true; v.src = URL.createObjectURL(m)
+for (const e of ['loadedmetadata', 'canplay', 'playing', 'waiting', 'seeked', 'ended']) v.addEventListener(e, () => say(e, 't=' + v.currentTime.toFixed(2), v.videoWidth + 'x' + v.videoHeight, v.duration.toFixed(2) + 's'))
+v.onerror = () => say('ERROR', v.error.code, v.error.message)
+m.addEventListener('sourceopen', async () => { try {
+  const b = m.addSourceBuffer(type), d = await (await fetch(f)).arrayBuffer(); b.onerror = () => say('source buffer error')
+  for (let i = 0; i < d.byteLength; i += 1e5) { b.appendBuffer(d.slice(i, i + 1e5)); await new Promise(r => b.addEventListener('updateend', r, { once: true })) }
+  say('all given:', d.byteLength, 'bytes, buffered', b.buffered.length && b.buffered.start(0).toFixed(3) + ' to ' + b.buffered.end(b.buffered.length - 1).toFixed(3), 'in', b.buffered.length, 'tracks', b.videoTracks?.length, b.audioTracks?.length); m.endOfStream(); v.play().catch(e => say('play', e))
+} catch (e) { say('failed:', e) } })
+setTimeout(() => say('after 3 s:', v.currentTime.toFixed(2), 'paused', v.paused, 'ready', v.readyState), 3000)
+setTimeout(() => { v.currentTime = 12.5; say('seek to 12.5') }, 4000)
+setTimeout(() => say('after 6 s:', v.currentTime.toFixed(2), 'frames', v.getVideoPlaybackQuality?.().totalVideoFrames, 'dropped', v.getVideoPlaybackQuality?.().droppedVideoFrames), 6000)
+</script>

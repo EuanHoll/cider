@@ -1,6 +1,6 @@
 // ViewBridge's NSXPCSharedListener: several named listeners share one XPC service.
 // The service's own listener only hands out the endpoint of the listener a client names.
-#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import "sow.h"
 
@@ -13,6 +13,7 @@
 @implementation SOWListenerHub
 + (SOWListenerHub *)hub { static SOWListenerHub *h; static dispatch_once_t once; dispatch_once(&once, ^{ h = [self new]; h->listeners = [NSMutableDictionary new]; }); return h; }
 - (void)add:(NSXPCListener *)l named:(NSString *)n { @synchronized(self) { listeners[n] = l; } }
+- (void)resume { @synchronized(self) { [listeners.allValues makeObjectsPerformSelector:@selector(resume)]; } }
 - (void)endpointNamed:(NSString *)name reply:(void (^)(NSXPCListenerEndpoint *))reply {
     NSXPCListener *l; @synchronized(self) { l = [[listeners[name] retain] autorelease]; }
     reply(l.endpoint);
@@ -26,7 +27,7 @@
 static id sharedServiceListener(id self, SEL _cmd) { static id l; static dispatch_once_t once; dispatch_once(&once, ^{ l = class_createInstance(self, 0); }); return l; }
 static void addListener(id self, SEL _cmd, NSXPCListener *l, NSString *name) { [[SOWListenerHub hub] add:l named:name]; }
 static void addDelegate(id self, SEL _cmd, id delegate) {}
-static void resume(id self, SEL _cmd) { NSXPCListener *l = [NSXPCListener serviceListener]; l.delegate = [SOWListenerHub hub]; [l resume]; }
+static void resume(id self, SEL _cmd) { NSXPCListener *l = [NSXPCListener serviceListener]; l.delegate = [SOWListenerHub hub]; [[SOWListenerHub hub] resume]; [l resume]; }
 
 static void connectToService(id self, SEL _cmd, NSString *service, NSString *name, dispatch_queue_t queue, void (^completion)(NSXPCConnection *, NSError *)) {
     NSXPCConnection *hub = [[NSXPCConnection alloc] initWithServiceName:service]; __block BOOL done = NO;
@@ -43,10 +44,22 @@ static void connectToService(id self, SEL _cmd, NSString *service, NSString *nam
     }];
 }
 
+// The main function of a view service, which Safari's sandbox broker is too: it serves its listeners and never returns.
+extern void *NSViewServiceApplicationMain(void);
+static void *serve(void) { resume(nil, NULL); return NULL; }
+// Its application object only has to keep the run loop going: these services show nothing here.
+@interface SOWServiceApplication : NSObject @end
+@implementation SOWServiceApplication
+- (void)run { for (;;) [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate distantFuture]]; }
+@end
+static id serviceApplication(id self, SEL _cmd) { static id a; if (!a) NSApp = a = [SOWServiceApplication new]; return a; }
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } i_serve = { (void *)serve, (void *)NSViewServiceApplicationMain };
+
 __attribute__((constructor)) static void SOWInstallViewBridge(void) {
     Class c = objc_getClass("NSXPCSharedListener"); if (!c) return;
     Class m = object_getClass((id)c);
     class_replaceMethod(m, sel_registerName("sharedServiceListener"), (IMP)sharedServiceListener, "@@:");
+    class_replaceMethod(object_getClass(objc_getClass("NSViewServiceApplication")), sel_registerName("sharedApplication"), (IMP)serviceApplication, "@@:");
     class_replaceMethod(m, sel_registerName("connectToService:listener:queue:completion:"), (IMP)connectToService, "v@:@@@@?");
     class_replaceMethod(c, sel_registerName("addListener:withName:"), (IMP)addListener, "v@:@@");
     class_replaceMethod(c, sel_registerName("addDelegate:"), (IMP)addDelegate, "v@:@");

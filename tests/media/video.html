@@ -1,0 +1,9 @@
+<!doctype html><meta charset=utf-8><title>Video</title><style>body{font:11px sans-serif;margin:6px}video{width:320px;height:180px;background:#444}</style>
+<video id=a src=h264.mp4 muted autoplay playsinline controls></video><video id=b src=vp9.webm muted autoplay playsinline></video><audio id=c src=tone.mp3 controls></audio><pre id=log></pre><script src=report.js></script>
+<script>
+const types = ['video/mp4', 'video/mp4; codecs="avc1.64001e, mp4a.40.2"', 'video/mp4; codecs="hvc1.1.6.L93.B0"', 'video/mp4; codecs="av01.0.05M.08"', 'video/webm; codecs="vp9, opus"', 'video/webm; codecs="vp8, vorbis"', 'audio/mpeg', 'audio/mp4; codecs="mp4a.40.2"', 'audio/ogg; codecs=opus', 'audio/wav', 'audio/flac', 'application/vnd.apple.mpegurl']
+const M = window.ManagedMediaSource || window.MediaSource
+say('canPlayType:', types.map(t => t + ' = ' + (a.canPlayType(t) || 'no')).join(' | ')); say('MediaSource:', !!window.MediaSource, 'managed:', !!window.ManagedMediaSource, M && types.map(t => t + ' = ' + M.isTypeSupported(t)).join(' | '))
+watch(a, 'mp4'); watch(b, 'webm'); watch(c, 'mp3'); c.muted = true; c.play().catch(e => say('mp3 play', e))
+let n = 0; const t = setInterval(() => { for (const [k, v] of [['mp4', a], ['webm', b], ['mp3', c]]) say(k, 'time', v.currentTime.toFixed(2), 'ready', v.readyState, 'net', v.networkState, v.getVideoPlaybackQuality ? 'frames ' + v.getVideoPlaybackQuality().totalVideoFrames + ' dropped ' + v.getVideoPlaybackQuality().droppedVideoFrames : ''); if (++n > 4) clearInterval(t) }, 2000)
+</script>

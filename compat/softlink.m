@@ -3,8 +3,12 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 
+extern const void *SOWFindMedia(const char *);
+// WebKit wraps the picture of every layer that is not a tile of the page with this (whatever scrolls, moves or fades). Darling's layers take the surface itself.
+static const void *surfaceContents(const void *surface) { return surface ? CFRetain(surface) : NULL; }
 static void *SOWdlsym(void *handle, const char *name) {
-    void *r = dlsym(handle, name);
+    void *r = name ? (void *)SOWFindMedia(name) : NULL; if (!r) r = dlsym(handle, name);
+    if (!r && name && !strcmp(name, "CAIOSurfaceCreate")) return (void *)surfaceContents;
     if (r || !name) return r;
     static void *soft; static dispatch_once_t once;
     dispatch_once(&once, ^{ soft = dlopen("/usr/local/lib/libsafari_soft.dylib", RTLD_LAZY); });

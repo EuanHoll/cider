@@ -1,0 +1,26 @@
+<!doctype html><meta charset=utf-8><title>Src</title><style>body{font:11px sans-serif;margin:6px}video,audio{width:230px;height:130px;background:#444;margin:2px}</style>
+<div id=here></div><pre id=log></pre><script src=report.js></script>
+<script>
+// Plays each file by its address: size and length, start, pause, seek forwards and back, double speed, end, start again from the end. src-name,name plays only those.
+const all = [['h264.mp4', 20, '640x360'], ['end.mp4', 20, '640x360'], ['frag.mp4', 20, '640x360'], ['turned.mp4', 6, '360x640'], ['mute.mp4', 6, '640x360'], ['hevc.mp4', 6, '640x360'], ['av1.mp4', 6, '640x360'], ['vp9.webm', 20, '640x360'],
+  ['tone.mp3', 20], ['tone.m4a', 20], ['tone.wav', 20], ['tone.aac', 20]], only = location.pathname.replace(/.*src[-.](html)?/, ''), wait = ms => new Promise(r => setTimeout(r, ms))
+const till = (v, e, ms = 5000) => new Promise((r, no) => { v.addEventListener(e, r, { once: true }); setTimeout(() => no('no ' + e + ' in ' + ms + ' ms at ' + v.currentTime.toFixed(2) + ' ready ' + v.readyState), ms) })
+async function check([f, length, size]) {
+  const v = document.createElement(size ? 'video' : 'audio'), bad = [], near = (what, a, b, off = 0.35) => Math.abs(a - b) > off && bad.push(`${what} ${a.toFixed(2)} not ${b.toFixed(2)}`)
+  v.muted = v.playsInline = v.controls = true; here.append(v); let step = 'load'
+  try {
+    let e = till(v, 'loadedmetadata', 8000); v.src = f; v.onerror = () => { bad.push('error ' + v.error.code + ' ' + v.error.message) }; await e; near('length', v.duration, length)
+    step = 'play'; e = till(v, 'playing'); await v.play(); await e; await wait(1000); if (size && size != v.videoWidth + 'x' + v.videoHeight) bad.push('size ' + v.videoWidth + 'x' + v.videoHeight); if (v.currentTime < 0.5) bad.push('after 1 s at ' + v.currentTime.toFixed(2))
+    step = 'pause'; v.pause(); await wait(200); let t = v.currentTime; await wait(400); near('paused', v.currentTime, t, 0.02)
+    step = 'seek'; e = till(v, 'seeked'); v.currentTime = length * 0.6; await e; near('seek', v.currentTime, length * 0.6); await v.play(); await wait(800); near('on from there', v.currentTime, length * 0.6 + 0.8, 0.5)
+    step = 'seek back'; e = till(v, 'seeked'); v.currentTime = 1; await e; await wait(500); near('back', v.currentTime, 1.5, 0.4)
+    step = 'speed'; v.playbackRate = 2; t = v.currentTime; await wait(1000); near('double speed', v.currentTime - t, 2, 0.5); v.playbackRate = 1
+    step = 'end'; e = till(v, 'seeked'); v.currentTime = length - 0.7; await e; if (!v.ended) await till(v, 'ended'); near('end', v.currentTime, v.duration, 0.1)
+    step = 'again'; e = till(v, 'playing'); await v.play(); await e; await wait(600); near('from the start', v.currentTime, 0.6, 0.5)
+  } catch (e) { bad.push(step + ': ' + e) }
+  if (size) { const q = v.getVideoPlaybackQuality(); step = ` frames ${q.totalVideoFrames} dropped ${q.droppedVideoFrames}` } else step = ''
+  v.pause(); await say((bad.length ? 'FAIL ' : 'PASS ') + f + ' ' + (bad.join('; ') || '') + step)
+}
+const list = all.filter(a => !only || only.split(',').includes(a[0])), lane = async () => { while (list.length) await check(list.shift()) }
+Promise.all([lane(), lane(), lane()]).then(() => say('DONE'))
+</script>

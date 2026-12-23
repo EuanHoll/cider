@@ -28,6 +28,8 @@ static void windowButtons(NSView *self, SEL s) {
         [b setFrameOrigin:NSMakePoint(19 + 23 * i, NSMaxY(self.bounds) - BarHeight / 2 - NSHeight(b.frame) / 2)];
     }
 }
+static void (*old_zoom)(NSWindow *, SEL, id);           // the green button in full screen
+static void zoom(NSWindow *self, SEL s, id sender) { if (self.styleMask & NSWindowStyleMaskFullScreen) [self toggleFullScreen:sender]; else old_zoom(self, s, sender); }
 static BOOL (*old_movesWindow)(NSView *, SEL, NSEvent *);
 static BOOL movesWindow(NSView *self, SEL s, NSEvent *e) {
     if (!unified(self.window)) return old_movesWindow(self, s, e);
@@ -36,14 +38,17 @@ static BOOL movesWindow(NSView *self, SEL s, NSEvent *e) {
 }
 
 // The content goes on below the bar, and what Safari adds to the title bar (its tab bar) comes under the toolbar.
-static char hostKey, layoutKey;
+static char hostKey, layoutKey, splitKey;
+static NSHashTable *splitItems;                         // those of the split view that have something at their top: Safari's find bar
+@interface NSObject (SplitAccessory) - (BOOL)isHidden; @end
 static NSArray *accessories(NSWindow *w) {
     NSMutableArray *r = [NSMutableArray array]; if (!unified(w)) return r;
     for (NSTitlebarAccessoryViewController *c in w.titlebarAccessoryViewControllers) if (!c.hidden && c.layoutAttribute != NSLayoutAttributeLeft && c.layoutAttribute != NSLayoutAttributeRight) [r addObject:c];
+    for (NSSplitViewItem *i in splitItems) if (i.viewController.isViewLoaded && i.viewController.view.window == w) for (NSViewController *c in objc_getAssociatedObject(i, &splitKey)) if (c.isViewLoaded && ![(id)c isHidden]) [r addObject:c];
     return r;
 }
-static CGFloat accessoryHeight(NSTitlebarAccessoryViewController *c) {
-    NSNumber *n = objc_getAssociatedObject(c, &hostKey); if (!n) { n = @(NSHeight(c.view.frame)); objc_setAssociatedObject(c, &hostKey, n, OBJC_ASSOCIATION_RETAIN); }
+static CGFloat accessoryHeight(NSViewController *c) {
+    NSNumber *n = objc_getAssociatedObject(c, &hostKey); if (!n) { n = @(NSHeight(c.view.frame) ?: c.view.fittingSize.height); objc_setAssociatedObject(c, &hostKey, n, OBJC_ASSOCIATION_RETAIN); }
     for (NSLayoutConstraint *l in c.view.constraints) if (l.firstItem == c.view && !l.secondItem && l.firstAttribute == NSLayoutAttributeHeight && l.relation == NSLayoutRelationEqual && l.active) return l.constant;
     return n.doubleValue;
 }
@@ -61,8 +66,9 @@ static void tile(NSView *self, SEL s, NSSize was) {
         BOOL used = NO; for (NSViewController *c in shown) used |= c.view.superview == v;
         if (!used) [v removeFromSuperview];
     }
-    for (NSTitlebarAccessoryViewController *c in shown) {
+    for (NSViewController *c in shown) {
         CGFloat h = accessoryHeight(c); NSRect f = NSMakeRect(0, top -= h, NSWidth(self.bounds), h); NSView *v = c.view;
+        for (NSSplitViewItem *i in splitItems) if ([objc_getAssociatedObject(i, &splitKey) containsObject:c]) { NSView *part = i.viewController.view; NSRect p = [self convertRect:part.bounds fromView:part]; f.origin.x = NSMinX(p); f.size.width = NSWidth(p); }
         if (![v.superview isKindOfClass:[AccessoryHost class]]) {
             AccessoryHost *host = [[[AccessoryHost alloc] initWithFrame:f] autorelease]; host.wantsLayer = YES;
             [v removeFromSuperview]; [host addSubview:v]; if (v.translatesAutoresizingMaskIntoConstraints) v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -89,6 +95,23 @@ static void removeAccessory(NSWindow *self, SEL s, NSInteger i) { old_removeAcce
 static void hideAccessory(NSViewController *self, SEL s, BOOL v) {
     old_hideAccessory(self, s, v); for (NSWindow *w in [NSApp windows]) if ([w.titlebarAccessoryViewControllers indexOfObjectIdenticalTo:self] != NSNotFound) tileWindow(w);
 }
+// Darling has macOS 26's accessories of a split view's parts, but nothing that shows them.
+static NSMutableArray *accessoriesOf(NSSplitViewItem *i) {
+    NSMutableArray *a = objc_getAssociatedObject(i, &splitKey); if (a) return a;
+    if (!splitItems) splitItems = [[NSHashTable weakObjectsHashTable] retain]; [splitItems addObject:i];
+    a = [NSMutableArray array]; objc_setAssociatedObject(i, &splitKey, a, OBJC_ASSOCIATION_RETAIN); return a;
+}
+static void insertSplit(NSSplitViewItem *self, SEL s, NSViewController *c, NSInteger n) { NSMutableArray *a = accessoriesOf(self); [a insertObject:c atIndex:MIN(n, a.count)]; tileWindow(self.viewController.view.window); }
+static void addSplit(NSSplitViewItem *self, SEL s, NSViewController *c) { insertSplit(self, s, c, NSIntegerMax); }
+static NSArray *splitAccessories(NSSplitViewItem *self, SEL s) { return [[accessoriesOf(self) copy] autorelease]; }
+static void removeSplit(NSSplitViewItem *self, SEL s, NSInteger n) { [accessoriesOf(self) removeObjectAtIndex:n]; tileWindow(self.viewController.view.window); }
+static void leaveSplit(NSViewController *self, SEL s) {
+    for (NSSplitViewItem *i in splitItems.allObjects) if ([accessoriesOf(i) containsObject:self]) { [accessoriesOf(i) removeObject:self]; tileWindow(i.viewController.view.window); }
+}
+static void (*old_hideSplit)(NSViewController *, SEL, BOOL), (*old_setSplitView)(NSViewController *, SEL, NSView *);
+static void retile(NSViewController *c) { for (NSSplitViewItem *i in splitItems) if ([accessoriesOf(i) containsObject:c]) tileWindow(i.viewController.view.window); }
+static void setSplitView(NSViewController *self, SEL s, NSView *v) { [self.isViewLoaded ? self.view : nil removeFromSuperview]; old_setSplitView(self, s, v); objc_setAssociatedObject(self, &hostKey, nil, OBJC_ASSOCIATION_RETAIN); retile(self); }     // Safari adds the accessory first
+static void hideSplit(NSViewController *self, SEL s, BOOL v) { old_hideSplit(self, s, v); retile(self); }
 
 // The toolbar: items next to each other share a plate, the address field has one of its own in the middle of the window.
 static char platesKey;
@@ -109,7 +132,8 @@ static void layoutBar(NSView *self, SEL s, CGFloat width, BOOL setFrame) {
         joined[i] = after; after = YES;
     }
     if (middle < 0) return;
-    CGFloat left = self.window.styleMask & NSWindowStyleMaskFullScreen ? Edge : ButtonsWidth, right = width - Edge, x[count]; NSMutableArray *plates = [NSMutableArray array];
+    // A Mac hides the three buttons in full screen and brings them back with the menu bar; here they stay, as the way out.
+    CGFloat left = ButtonsWidth, right = width - Edge, x[count]; NSMutableArray *plates = [NSMutableArray array];
     for (int i = 0; i < middle; i++) if (!space[i]) { if (joined[i]) left -= Gap; x[i] = left; left += w[i] + Gap; }
     for (int i = count - 1; i > middle; i--) if (!space[i]) { right -= w[i]; x[i] = right; if (!joined[i]) right -= Gap; }
     CGFloat want = [items[middle] _expandWidth:floor(width * 0.42)], room = right - left - Gap; if (room < 80) return;
@@ -213,7 +237,16 @@ static void (*old_glassTint)(NSView *, SEL, id); static void glassTint(NSView *s
 static id (*old_initStack)(NSStackView *, SEL, NSRect);
 static id initStack(NSStackView *self, SEL s, NSRect f) { self = old_initStack(self, s, f); self.detachesHiddenViews = YES; return self; }
 
+// Constraints place a stack view made from its views, and what is in a stack view.
+static id (*old_stackWith)(id, SEL, NSArray *);
+static id stackWith(id self, SEL s, NSArray *views) { NSStackView *v = old_stackWith(self, s, views); v.translatesAutoresizingMaskIntoConstraints = NO; for (NSView *a in views) a.translatesAutoresizingMaskIntoConstraints = NO; return v; }
+static void (*old_arrange)(NSStackView *, SEL, NSView *, NSInteger);
+static void arrange(NSStackView *self, SEL s, NSView *v, NSInteger i) { v.translatesAutoresizingMaskIntoConstraints = NO; old_arrange(self, s, v, i); }
+static void (*old_arrangeLast)(NSStackView *, SEL, NSView *);
+static void arrangeLast(NSStackView *self, SEL s, NSView *v) { v.translatesAutoresizingMaskIntoConstraints = NO; old_arrangeLast(self, s, v); }
+
 __attribute__((constructor)) static void SOWInstallLook(void) {
+    REPLACE("NSWindow", "zoom:", zoom);
     REPLACE("NSWindow", "_hasInvisibleTitlebarForStyleMask:", noTitlebar);
     REPLACE("NSWindow", "setToolbar:", setToolbar);
     REPLACE("NSThemeFrame", "_updateStandardWindowButtons", windowButtons);
@@ -224,6 +257,12 @@ __attribute__((constructor)) static void SOWInstallLook(void) {
     REPLACE("NSWindow", "insertTitlebarAccessoryViewController:atIndex:", insertAccessory);
     REPLACE("NSWindow", "removeTitlebarAccessoryViewControllerAtIndex:", removeAccessory);
     REPLACE("NSTitlebarAccessoryViewController", "setHidden:", hideAccessory);
+    REPLACE("NSSplitViewItemAccessoryViewController", "setHidden:", hideSplit);
+    class_addMethod(objc_getClass("NSSplitViewItemAccessoryViewController"), @selector(setView:), class_getMethodImplementation([NSViewController class], @selector(setView:)), "v@:@"); REPLACE("NSSplitViewItemAccessoryViewController", "setView:", setSplitView);
+    Class item = [NSSplitViewItem class];
+    class_addMethod(item, sel_registerName("addTopAlignedAccessoryViewController:"), (IMP)addSplit, "v@:@"); class_addMethod(item, sel_registerName("insertTopAlignedAccessoryViewController:atIndex:"), (IMP)insertSplit, "v@:@q");
+    class_addMethod(item, sel_registerName("topAlignedAccessoryViewControllers"), (IMP)splitAccessories, "@@:"); class_addMethod(item, sel_registerName("removeTopAlignedAccessoryViewControllerAtIndex:"), (IMP)removeSplit, "v@:q");
+    class_addMethod(objc_getClass("NSSplitViewItemAccessoryViewController"), @selector(removeFromParentViewController), (IMP)leaveSplit, "v@:");
     REPLACE("NSToolbarView", "overflowImageSizeWithMargins", overflowSize);
     REPLACE("NSToolbarView", "layoutViewsWithWidth:setFrame:", layoutBar);
     REPLACE("NSToolbarView", "drawRect:", drawBar);
@@ -238,5 +277,21 @@ __attribute__((constructor)) static void SOWInstallLook(void) {
     REPLACE("NSGlassEffectView", "setContentView:", glassContent);
     REPLACE("NSGlassEffectView", "setCornerRadius:", glassRadius);
     REPLACE("NSGlassEffectView", "setTintColor:", glassTint);
+    Method made = class_getClassMethod([NSStackView class], @selector(stackViewWithViews:)); if (made) old_stackWith = (void *)method_setImplementation(made, (IMP)stackWith);
+    REPLACE("NSStackView", "insertArrangedSubview:atIndex:", arrange);
+    REPLACE("NSStackView", "addArrangedSubview:", arrangeLast);
     REPLACE("NSStackView", "initWithFrame:", initStack);
+}
+
+// WebKit waits for the end of the next layer transaction with a handler. On a Mac one always follows; here nothing may change for a second or
+// two, and the handler waited as long. So adding one starts a transaction, which ends with this turn of the run loop.
+static void (*old_addHandler)(id, SEL, id, unsigned);
+static void addHandler(id self, SEL s, id handler, unsigned phase) { old_addHandler(self, s, handler, phase); [(Class)self setValue:@YES forKey:@"SOWCommit"]; }
+// Darling has no +currentPhase, and the 0 it then gives means "about to lay out": the tab bar waited for that to pass and never showed new tabs
+// and titles. ~0 means that no commit is running.
+static unsigned currentPhase(id self, SEL s) { return ~0u; }
+__attribute__((constructor)) static void installCommit(void) {
+    Class c = objc_getClass("CATransaction"); if (!c) return;
+    Method m = class_getClassMethod(c, sel_registerName("addCommitHandler:forPhase:")); if (m) old_addHandler = (void *)method_setImplementation(m, (IMP)addHandler);
+    class_addMethod(object_getClass(c), sel_registerName("currentPhase"), (IMP)currentPhase, "I16@0:8");
 }

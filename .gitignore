@@ -3,3 +3,5 @@ build/
 *.pkg
 *.dylib
 __pycache__/
+*.ilk
+*.pdb

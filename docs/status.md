@@ -1,17 +1,28 @@
 # Status
 
-Tested 2026-12-22: Safari Technology Preview 259 (macOS 26 build), Darling nightly 20261221-a187a99405, Ubuntu 26.04 on WSL2.
+Tested 2026-12-23: Safari Technology Preview 259 (macOS 26 build), Darling nightly 20261221-a187a99405, Ubuntu 26.04 on WSL2.
+What the native version can do is in [native/README.md](../native/README.md).
 
 ## Works
 
-- Safari's `jsc` passes `scripts/jsc-test.sh`, at JIT speed.
-- All of Safari's code loads. It finishes launching and starts creating its first browser window.
+- **Window:** the Mac look with toolbar, sidebar, Start Page, tabs, and the Mac menu bar at the top.
+- **Browsing:** typing an address or a search, Google's suggestions, links, Back and Forward, new tabs, bookmarks, the error page.
+- **Text:** all scripts tried so far, also Arabic, Hebrew, Hindi and Thai (`tests/pages/scripts.html`), with HarfBuzz.
+- **Pictures, video and sound:** WebP, AVIF, MP4, WebM, YouTube's embedded player, Web Audio, WebGL; what does not is in [media.md](media.md).
+- **Settings:** all panes; what is chosen takes effect and is kept. What needs an Apple app or account says that it isn't available.
+- **Downloads:** into the folder chosen in the settings, or asking for each; the list with progress.
+- **Engine:** `scripts/jsc-test.sh` passes, at JIT speed.
 
-## Blocked on
+## Known problems
 
-1. `BrowserViewController` sets up its web view, then throws: `Cannot remove an observer ... for the key path effectiveAppearance`.
-   It comes from `-[WebViewController dealloc]`, so the controller is torn down during setup. Cause not known yet.
-2. `Unable to load main nib file MainMenu`. The file is in the `NIBArchive` format; not yet confirmed that this is why.
+- The page process is not sandboxed.
+- History is only kept until Safari quits.
+- Emoji are drawn as empty boxes.
+- The list under the address field sometimes keeps its old height.
+- A download sometimes starts up to 10 seconds late: a message of WebKit's network process waits until the next one.
+- Typing the address of a download leaves the page white.
+- Settings: with the compact tab layout the toolbar is squeezed; "Hide IP address from trackers" isn't kept.
+- Sharing, iCloud, passwords and Apple Pay are stubs.
 
 ## How much of macOS is missing
 

@@ -19,6 +19,11 @@ static char presentedKey, presenterKey;
     NSWindow *sheet = [[[NSWindow alloc] initWithContentRect:(NSRect){ NSZeroPoint, size } styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES] autorelease];
     [sheet setReleasedWhenClosed:NO]; sheet.contentViewController = c; [sheet setContentSize:size];
     [parent beginSheet:sheet completionHandler:^(NSModalResponse r) { [sheet orderOut:nil]; sheet.contentViewController = nil; [parent makeKeyWindow]; }];
+    // A view that gets its contents when it appears had no size before.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSSize now = v.fittingSize, old = sheet.contentView.frame.size; if (sheet.sheetParent != parent || (now.width <= old.width && now.height <= old.height)) return;
+        [sheet setContentSize:NSMakeSize(MAX(now.width, old.width), MAX(now.height, old.height))]; [parent performSelector:sel_registerName("_setSheetOrigin")];
+    });
 }
 - (void)dismissViewController:(NSViewController *)c {
     if (c == self && self.presentingViewController) return [self.presentingViewController dismissViewController:c];

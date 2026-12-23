@@ -21,3 +21,31 @@ static uint64_t graphCounter(const void *graph, uint32_t which) {
     return which == 6 || which == 7 ? OAGGraphGetCounter(graph, which) : 0; // whether this thread is updating is worked out
 }
 __attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } iCounter = { (void *)graphCounter, (void *)OAGGraphGetCounter };
+
+// Image(systemName:): Darling's SwiftUI has no symbols and draws a grey square. AppKit's have been drawn in symbols.m, so make it Image(nsImage:).
+#import <AppKit/AppKit.h>
+#include <dlfcn.h>
+extern void *namedImage(uintptr_t a, void *b) __asm__("_$s7SwiftUI5ImageV10systemNameACSS_tcfC"); // the two words of a Swift string
+extern void *internalImage(uintptr_t a, void *b) __asm__("_$s7SwiftUI5ImageV19_internalSystemNameACSS_tcfC");
+extern void *variableImage(uintptr_t a, void *b, uint64_t v, uint8_t none) __asm__("_$s7SwiftUI5ImageV10systemName13variableValueACSS_SdSgtcfC");
+extern void *imageOfNSImage(NSImage *i) __asm__("_$s7SwiftUI5ImageV02nsC0ACSo7NSImageC_tcfC"); // takes over a reference
+extern void swift_bridgeObjectRelease(void *);
+// Darling's SwiftUI cannot colour a template image with a Material yet (it stops the app), so the symbol comes coloured.
+static NSImage *coloured(NSImage *i) {
+    if (!i.isTemplate) return i;
+    NSSize z = i.size; NSRect r = { { 0, 0 }, z }; NSImage *o = [[[NSImage alloc] initWithSize:z] autorelease];
+    [o lockFocus]; [i drawInRect:r fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1];
+    [[NSColor secondaryLabelColor] set]; NSRectFillUsingOperation(r, NSCompositeSourceAtop); [o unlockFocus];
+    [o setTemplate:NO]; return o;
+}
+static NSImage *symbol(uintptr_t a, void *b) {
+    static NSString *(*bridge)(uintptr_t, void *); if (!bridge) bridge = dlsym(RTLD_DEFAULT, "$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF");
+    NSString *n = bridge ? [bridge(a, b) autorelease] : nil; NSImage *i = n ? [NSImage imageWithSystemSymbolName:n accessibilityDescription:nil] : nil;
+    if (i) swift_bridgeObjectRelease(b); // the functions below own their string
+    return [coloured(i) retain];
+}
+static void *sowNamedImage(uintptr_t a, void *b) { NSImage *i = symbol(a, b); return i ? imageOfNSImage(i) : namedImage(a, b); }
+static void *sowInternalImage(uintptr_t a, void *b) { NSImage *i = symbol(a, b); return i ? imageOfNSImage(i) : internalImage(a, b); }
+static void *sowVariableImage(uintptr_t a, void *b, uint64_t v, uint8_t none) { NSImage *i = symbol(a, b); return i ? imageOfNSImage(i) : variableImage(a, b, v, none); }
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } iImages[] = {
+    { (void *)sowNamedImage, (void *)namedImage }, { (void *)sowInternalImage, (void *)internalImage }, { (void *)sowVariableImage, (void *)variableImage } };

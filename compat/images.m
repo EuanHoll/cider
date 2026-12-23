@@ -6,6 +6,7 @@
 // that call is answered here with the real ones.
 #import "sow.h"
 #include <compression.h>
+#include <CommonCrypto/CommonDigest.h>
 enum { Predicted = 2, Palette = 4, Marked = 0x80 };
 
 static size_t unpack(uint8_t *out, size_t size, const uint8_t *in, size_t length) {
@@ -93,3 +94,48 @@ __attribute__((constructor)) static void install(void) {
     Method m = class_getInstanceMethod(objc_getClass("NSAssetCatalog"), @selector(initWithData:));
     if (m) *(IMP *)&old_initCatalog = method_setImplementation(m, (IMP)initCatalog);
 }
+
+// A small picture whose middle is stretched is drawn once, at its own size, as on a Mac. Darling draws each of its nine parts at the size of
+// the result: for a rounded plate as wide as the window that is 700 times the picture, and seconds of work.
+static char plainKey;
+static BOOL (*old_ninePart)(NSImage *, SEL, NSRect, NSRect, NSCompositingOperation, CGFloat);
+static BOOL ninePart(NSImage *self, SEL s, NSRect to, NSRect from, NSCompositingOperation op, CGFloat fraction) {
+    NSCustomImageRep *rep = (id)self.representations.firstObject; NSEdgeInsets caps = self.capInsets; NSSize size = self.size; CGContextRef port = [[NSGraphicsContext currentContext] graphicsPort];
+    BOOL stretched = caps.left + caps.right + caps.top + caps.bottom > 0 && (to.size.width > size.width + 1 || to.size.height > size.height + 1);
+    if (!port || !stretched || self.cacheMode == NSImageCacheNever || ![rep isKindOfClass:[NSCustomImageRep class]] || !rep.drawingHandler || size.width < 1 || size.height < 1) return old_ninePart(self, s, to, from, op, fraction);
+    CGAffineTransform m = CGContextGetUserSpaceToDeviceSpaceTransform(port); int scale = MIN(MAX(ceil(hypot(m.a, m.b) - 0.01), 1), 3);
+    NSArray *key = @[@(scale), [NSValue valueWithSize:size], [NSAppearance currentAppearance] ?: (id)[NSNull null], rep], *kept = objc_getAssociatedObject(self, &plainKey); NSImage *plain = [kept[0] isEqual:key] ? kept[1] : nil;
+    if (!plain) {
+        NSInteger w = ceil(size.width * scale), h = ceil(size.height * scale);
+        NSBitmapImageRep *bits = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:w * 4 bitsPerPixel:32] autorelease];
+        [NSGraphicsContext saveGraphicsState]; [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:bits]];
+        CGContextScaleCTM([[NSGraphicsContext currentContext] graphicsPort], w / size.width, h / size.height); NSRect all = {NSZeroPoint, size};
+        [self drawInRect:all fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1]; [NSGraphicsContext restoreGraphicsState];
+        plain = [[[NSImage alloc] initWithSize:size] autorelease]; bits.size = size; [plain addRepresentation:bits]; plain.capInsets = caps; plain.resizingMode = self.resizingMode;
+        objc_setAssociatedObject(self, &plainKey, @[key, plain], OBJC_ASSOCIATION_RETAIN);
+    }
+    return old_ninePart(plain, s, to, from, op, fraction);
+}
+__attribute__((constructor)) static void installNinePart(void) {
+    Method m = class_getInstanceMethod([NSImage class], sel_registerName("_drawNinePartInRect:fromRect:operation:fraction:")); if (m) old_ninePart = (void *)method_setImplementation(m, (IMP)ninePart);
+}
+
+// Some of Safari's PDF pictures hold a photo of many megapixels for a small card, which takes seconds to decode. What was slow once is kept on disk.
+static BOOL (*old_drawPDF)(NSPDFImageRep *, SEL, NSRect);
+static BOOL drawPDF(NSPDFImageRep *self, SEL s, NSRect r) {
+    CGContextRef port = [[NSGraphicsContext currentContext] graphicsPort]; NSData *pdf = self.PDFRepresentation; if (!port || pdf.length < 100000) return old_drawPDF(self, s, r);
+    CGAffineTransform m = CGContextGetUserSpaceToDeviceSpaceTransform(port); size_t w = ceil(r.size.width * hypot(m.a, m.b) - 0.01), h = ceil(r.size.height * hypot(m.c, m.d) - 0.01);
+    if (w < 1 || h < 1 || w > 2000 || h > 2000) return old_drawPDF(self, s, r);
+    uint8_t sum[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(pdf.bytes, (CC_LONG)pdf.length, sum); NSMutableString *name = [NSMutableString stringWithFormat:@"%zux%zu-%d-", w, h, (int)self.currentPage]; for (int i = 0; i < 16; i++) [name appendFormat:@"%02x", sum[i]];
+    NSString *folder = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"DrawnPictures"], *file = [folder stringByAppendingPathComponent:name];
+    NSMutableData *bits = [NSMutableData dataWithContentsOfFile:file]; BOOL kept = bits.length == w * h * 4; if (!kept) bits = [NSMutableData dataWithLength:w * h * 4];
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB(); CGContextRef c = CGBitmapContextCreate(bits.mutableBytes, w, h, 8, w * 4, rgb, kCGImageAlphaPremultipliedLast); CGColorSpaceRelease(rgb); if (!c) return old_drawPDF(self, s, r);
+    if (!kept) {
+        CFAbsoluteTime start = CFAbsoluteTimeGetCurrent(); [NSGraphicsContext saveGraphicsState]; [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithGraphicsPort:c flipped:NO]];
+        BOOL done = old_drawPDF(self, s, NSMakeRect(0, 0, w, h)); [NSGraphicsContext restoreGraphicsState];
+        if (!done) { CGContextRelease(c); return NO; }
+        if (CFAbsoluteTimeGetCurrent() - start > 0.1) { [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL]; [bits writeToFile:file atomically:YES]; }
+    }
+    CGImageRef image = CGBitmapContextCreateImage(c); CGContextDrawImage(port, NSRectToCGRect(r), image); CGImageRelease(image); CGContextRelease(c); return YES;
+}
+__attribute__((constructor)) static void installPDF(void) { old_drawPDF = (void *)method_setImplementation(class_getInstanceMethod([NSPDFImageRep class], @selector(drawInRect:)), (IMP)drawPDF); }

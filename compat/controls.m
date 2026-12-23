@@ -1,4 +1,5 @@
 // Controls and toolbars that Darling draws or measures differently from macOS.
+#import <objc/message.h>
 #import "sow.h"
 #define REPLACE(cls, sel, imp) do { Method m = class_getInstanceMethod(objc_getClass(cls), sel_registerName(sel)); if (m) *(IMP *)&old_##imp = method_setImplementation(m, (IMP)imp); } while (0)
 @interface NSObject (Private)
@@ -12,7 +13,7 @@ static CGFloat lineHeight(NSFont *self, SEL s) { return MAX(old_lineHeight(self,
 
 // The picture of a pop-up button's item is always left of its title.
 static NSCellImagePosition (*old_popUpImage)(NSPopUpButtonCell *, SEL);
-static NSCellImagePosition popUpImage(NSPopUpButtonCell *self, SEL s) { NSCellImagePosition p = old_popUpImage(self, s); return p == NSImageOnly || !self.image ? p : NSImageLeft; }
+static NSCellImagePosition popUpImage(NSPopUpButtonCell *self, SEL s) { NSCellImagePosition p = old_popUpImage(self, s); return p == NSImageOnly ? p : NSImageLeft; }
 
 // A toolbar item with a picture and a label: the selected one is blue on a rounded grey field.
 static void (*old_itemDraw)(NSToolbarItem *, SEL, NSRect, BOOL);
@@ -99,6 +100,41 @@ static void tableSize(NSTableView *self, SEL s, NSSize old) {
     if (width > old.width && [self _displayWidthOfColumns] < width - 0.5) { [self _autoresizeColumnsToFitClipView]; [self tile]; }
 }
 
+// A table that found no rows while its nib was loading, before its owner had them, looks again until it is in a window.
+static NSInteger (*old_rowCount)(NSTableView *, SEL);
+static NSInteger rowCount(NSTableView *self, SEL s) {
+    NSInteger n = old_rowCount(self, s); static BOOL busy;
+    if (n || busy || self.window || ![(id)self.dataSource respondsToSelector:@selector(numberOfRowsInTableView:)]) return n;
+    busy = YES; if ([self.dataSource numberOfRowsInTableView:self] > 0) { [self noteNumberOfRowsChanged]; n = old_rowCount(self, s); } busy = NO; return n;
+}
+
+// A delegate that is making a row's view may ask the table for that view, to set its picture: it gets the one it just took.
+static NSTableView *making; static NSInteger makingRow; static NSView *made;
+static NSView *(*old_delegateView)(NSTableView *, SEL, NSTableColumn *, NSInteger);
+static NSView *delegateView(NSTableView *self, SEL s, NSTableColumn *c, NSInteger row) {
+    NSTableView *t = making; NSInteger r = makingRow; NSView *m = made; making = self; makingRow = row; made = nil;
+    NSView *v = old_delegateView(self, s, c, row); making = t; makingRow = r; made = m; return v;
+}
+static NSView *(*old_makeView)(NSTableView *, SEL, id, id);
+static NSView *makeView(NSTableView *self, SEL s, id name, id owner) { NSView *v = old_makeView(self, s, name, owner); if (making == self) made = v; return v; }
+static NSView *(*old_viewAt)(NSTableView *, SEL, NSInteger, NSInteger, BOOL);
+static NSView *viewAt(NSTableView *self, SEL s, NSInteger c, NSInteger row, BOOL make) { return making == self && makingRow == row && made ? made : old_viewAt(self, s, c, row, make); }
+
+// A field that gets the focus before it is laid out has no width yet: what is typed in it would never have room.
+static void (*old_containerSize)(NSTextContainer *, SEL, NSSize);
+static void containerSize(NSTextContainer *self, SEL s, NSSize size) { if (self.textView.fieldEditor) { if (size.width <= 0) size.width = 1e7; if (size.height <= 0) size.height = 1e7; } old_containerSize(self, s, size); }
+
+// Once such a field has a size, its editor gets its place in it; it keeps that place while a layout makes the field empty for a moment.
+static void fieldSize(NSTextField *self, SEL s, NSSize size) {
+    NSTextView *t = (id)self.currentEditor; NSClipView *clip = (id)t.superview; if (clip.superview != self) clip = nil;
+    NSRect old = clip.frame; struct objc_super up = {self, [NSTextField superclass]}; ((void (*)(struct objc_super *, SEL, NSSize))objc_msgSendSuper)(&up, s, size);
+    if (!clip) return;
+    if (size.width <= 0) { clip.frame = old; return; }
+    if (old.size.width > 0) { clip.frame = [self.cell titleRectForBounds:self.bounds]; return; }
+    NSRange r = t.selectedRange; [self.cell selectWithFrame:self.bounds inView:self editor:t delegate:self start:r.location length:r.length];
+    t.selectedRange = r; [clip scrollToPoint:NSZeroPoint];      // (Darling moves an empty selection to the start)
+}
+
 // Hidden rows take no room.
 static char hiddenRows;
 static NSIndexSet *hidden(NSTableView *t) { return objc_getAssociatedObject(t, &hiddenRows); }
@@ -174,7 +210,12 @@ __attribute__((constructor)) static void install(void) {
     REPLACE("NSBox", "drawRect:", boxDraw);
     class_addMethod(objc_getClass("NSButton"), @selector(updateLayer), class_getMethodImplementation([NSView class], @selector(updateLayer)), "v@:");
     REPLACE("NSButton", "updateLayer", buttonLayer);
+    REPLACE("NSTextContainer", "setContainerSize:", containerSize);
+    class_addMethod([NSTextField class], @selector(setFrameSize:), (IMP)fieldSize, "v@:{CGSize=dd}");
+    REPLACE("NSTableView", "_delegateCellViewForTableColumn:row:", delegateView); REPLACE("NSTableView", "makeViewWithIdentifier:owner:", makeView);
+    REPLACE("NSTableView", "viewAtColumn:row:makeIfNecessary:", viewAt);
     REPLACE("NSTableView", "resizeWithOldSuperviewSize:", tableSize);
+    REPLACE("NSTableView", "numberOfRows", rowCount);
     REPLACE("NSTableView", "_delegateSuppliesRowHeights", hasHeights);
     REPLACE("NSTableView", "_delegateHeightOfRow:", rowHeight);
     REPLACE("NSTableView", "_rowViewForRow:make:", rowView);

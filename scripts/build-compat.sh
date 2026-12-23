@@ -2,13 +2,16 @@
 # Compile compat/*.m into libsafari_compat.dylib, using the headers in a Darling source tree.
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd); SRC=${DARLING_SRC:-/root/src/darling}; D=/opt/darling/libexec/darling; P=${DPREFIX:-$HOME/.darling}
-SDK=$SRC/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk; F=System/Library/Frameworks; O=/root/build/compat; mkdir -p $O "$P/usr/local/lib"
+SDK=$SRC/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk; F=System/Library/Frameworks; O=${OBJ:-/root/build/compat}; mkdir -p $O "$P/usr/local/lib"
 CF="-target x86_64-apple-macos11 -isysroot $SDK -I$SRC/src/external/corefoundation/include -I$SRC/src/external/IOKitUser/darling/include -I$SRC/framework-include -I$SRC/basic-headers -fblocks -fno-objc-arc -O1 -g -w -fno-modules -DDARLING"
+for o in $O/*.m.o; do [ -e "$HERE/compat/$(basename "$o" .o)" ] || rm -f "$o"; done   # sources that are gone
 for f in "$HERE"/compat/*.m; do o=$O/$(basename "$f").o; { [ "$o" -nt "$f" ] || clang $CF -c "$f" -o "$o" || touch $O/failed; } & done; wait
 [ ! -e $O/failed ] || { rm $O/failed; exit 1; }
 clang -target x86_64-apple-macos13 -nostdlib -dynamiclib -fuse-ld=lld -Wl,-platform_version,macos,13.0,13.0 -Wl,-syslibroot,$D -Wl,-no_fixup_chains \
   -Wl,-undefined,dynamic_lookup -install_name /usr/local/lib/libsafari_compat.dylib $O/*.o $D/usr/lib/libSystem.B.dylib $D/usr/lib/libobjc.A.dylib \
   $D/$F/CoreFoundation.framework/Versions/A/CoreFoundation $D/$F/Foundation.framework/Versions/C/Foundation $D/$F/AppKit.framework/Versions/C/AppKit \
-  $D/$F/CoreGraphics.framework/Versions/A/CoreGraphics \
-  $D/$F/SwiftUI.framework/Versions/A/SwiftUI $D/usr/lib/swift/libswiftCore.dylib -o "$P/usr/local/lib/libsafari_compat.dylib"
+  $D/$F/CoreGraphics.framework/Versions/A/CoreGraphics $D/$F/ImageIO.framework/Versions/A/ImageIO $D/$F/IOSurface.framework/Versions/A/IOSurface \
+  $D/System/Library/PrivateFrameworks/ViewBridge.framework/Versions/A/ViewBridge \
+  $D/$F/CoreText.framework/Versions/A/CoreText $D/$F/SwiftUI.framework/Versions/A/SwiftUI $D/usr/lib/swift/libswiftCore.dylib -o "$P/usr/local/lib/libsafari_compat.dylib"
 echo "compat library built"
+bash "$HERE/scripts/build-media.sh"
