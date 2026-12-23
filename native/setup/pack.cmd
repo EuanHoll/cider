@@ -1,6 +1,6 @@
 @echo off
-rem Makes the package that others may have: native\build\dist. For developers; needs WSL and Visual Studio, and once before it build-xnu.sh and
-rem build-libs.sh. Apple's image is only read (setup\pack-mac.sh says what for). Usage: pack.cmd <SafariTechnologyPreview.dmg>
+rem Makes the package that others may have: native\build\dist. For developers; needs WSL and Visual Studio, and once before it build-xnu.sh,
+rem build-libs.sh, build-ffmpeg.sh, build-swiftui.sh and build-llvm.cmd. Apple's image is only read (setup\pack-mac.sh says what for). Usage: pack.cmd <SafariTechnologyPreview.dmg>
 setlocal
 if not exist "%~1" echo usage: pack.cmd ^<SafariTechnologyPreview.dmg^> & exit /b 1
 if not defined DISTRO set DISTRO=safari-on-windows
@@ -13,7 +13,8 @@ cmake --build "%N%\build\release" -- --quiet || exit /b 1
 call "%~dp0build.cmd" --target CiderSetup setup-test || exit /b 1
 if not exist "%N%\build\dist\files" mkdir "%N%\build\dist\files"
 del /q "%N%\build\dist\*" 2>nul
-for %%i in (cider.exe ciderserver.exe) do copy /y "%N%\build\release\%%i" "%N%\build\dist\files" >nul || exit /b 1
+for %%i in (cider.exe ciderserver.exe ciderfilm.exe) do copy /y "%N%\build\release\%%i" "%N%\build\dist\files" >nul || exit /b 1
+copy /y "%N%\build\cider-llvm.dll" "%N%\build\dist\files" >nul || (echo run scripts\build-llvm.cmd first & exit /b 1)
 copy /y "%N%\Safari.exe" "%N%\build\dist\files" >nul && copy /y "%N%\build\setup\Cider Setup.exe" "%N%\build\dist" >nul || exit /b 1
 for /f "usebackq delims=" %%i in (`wsl -d %DISTRO% -u root -- wslpath -a "%~dp0."`) do set LINUX=%%i
 for /f "usebackq delims=" %%i in (`wsl -d %DISTRO% -u root -- wslpath -a "%~f1"`) do set IMAGE=%%i

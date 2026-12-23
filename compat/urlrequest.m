@@ -190,8 +190,8 @@ static const char kTrust, kNames;
 @end
 
 static SecTrustRef (*gServerTrust)(id, SEL); static NSArray *(*gNames)(id, SEL);
-static SecTrustRef serverTrust(id self, SEL _cmd) { id t = objc_getAssociatedObject(self, &kTrust); return t ? (SecTrustRef)t : gServerTrust(self, _cmd); }
-static NSArray *distinguishedNames(id self, SEL _cmd) { id n = objc_getAssociatedObject(self, &kNames); return n ?: gNames(self, _cmd); }
+static SecTrustRef serverTrust(id self, SEL _cmd) { id t = objc_getAssociatedObject(self, &kTrust); return t ? (SecTrustRef)t : [[self authenticationMethod] isEqual:NSURLAuthenticationMethodServerTrust] ? gServerTrust(self, _cmd) : NULL; }
+static NSArray *distinguishedNames(id self, SEL _cmd) { id n = objc_getAssociatedObject(self, &kNames); return n ?: [[self authenticationMethod] isEqual:NSURLAuthenticationMethodClientCertificate] ? gNames(self, _cmd) : nil; }      // Darling's aborts when there are none
 __attribute__((constructor)) static void install(void) {
     Class c = [NSURLProtectionSpace class];
     gServerTrust = (void *)method_setImplementation(class_getInstanceMethod(c, @selector(serverTrust)), (IMP)serverTrust);
@@ -202,3 +202,22 @@ __attribute__((constructor)) static void install(void) {
 @implementation NSMutableURLRequest (SOWUserAgent)
 - (void)setHTTPUserAgent:(NSString *)agent { [self setValue:agent forHTTPHeaderField:@"User-Agent"]; }
 @end
+
+// macOS puts the user's language on every request that doesn't name one; Darling doesn't. Sites choose their language by it, and some turn away a browser that has none.
+@interface NSObject (SOWHeaders)
+- (struct curl_slist *)_headerListForRequest:(NSURLRequest *)request cookieHeader:(NSString *)cookies;
+@end
+static struct curl_slist *(*old_headerList)(id, SEL, NSURLRequest *, NSString *);
+static struct curl_slist *headerList(id self, SEL s, NSURLRequest *request, NSString *cookies) {
+    static NSString *language; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *l = [[[NSLocale preferredLanguages] firstObject] stringByReplacingOccurrencesOfString:@"_" withString:@"-"] ?: @"en-US", *base = [l componentsSeparatedByString:@"-"][0];
+        language = [([l isEqual:base] ? l : [NSString stringWithFormat:@"%@,%@;q=0.9", l, base]) copy];
+    });
+    if (![request valueForHTTPHeaderField:@"Accept-Language"]) { NSMutableURLRequest *r = [[request mutableCopy] autorelease]; [r setValue:language forHTTPHeaderField:@"Accept-Language"]; request = r; }
+    return old_headerList(self, s, request, cookies);
+}
+__attribute__((constructor)) static void SOWHeaders(void) {
+    Method m = class_getInstanceMethod(NSClassFromString(@"__NSCFURLSessionDataTask"), @selector(_headerListForRequest:cookieHeader:));
+    if (m) old_headerList = (void *)method_setImplementation(m, (IMP)headerList);
+}

@@ -208,4 +208,13 @@ go: rdtsc
     xor eax, eax
     ret
 fast_clock_gettime ENDP
+; u64 peek(const u64 *): the fault handler goes on at the RET with 0.
+PUBLIC peek_at
+peek PROC
+peek_here::
+    mov rax, [rcx]
+    ret
+peek ENDP
+.const
+peek_at QWORD peek_here
 END

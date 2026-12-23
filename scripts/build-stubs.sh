@@ -8,3 +8,5 @@ P=${DPREFIX:-$HOME/.darling}
 python3 -I "$HERE/tools/softlinks.py" "$P/Applications/Safari Technology Preview.app" $D >"$W/softlinks.json"
 python3 -I "$HERE/tools/softframeworks.py" "$P/Applications/Safari Technology Preview.app" $D >"$W/softfw.json"
 python3 -I "$HERE/tools/stubgen.py" $D "$W/need.json" "$W/missing.json" "$W/softlinks.json" "$W/softfw.json" "${DPREFIX:-$HOME/.darling}" /root/build
+# the wrapped SwiftUI is Darling's again now; use the optimised one if this prefix did
+[ ! -e "$P/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftU~.slow" ] || PREFIX=$P bash "$HERE/scripts/build-swiftui.sh" install

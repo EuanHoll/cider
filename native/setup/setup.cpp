@@ -18,7 +18,7 @@
 static const wchar_t *APPLE_PAGE = L"https://developer.apple.com/safari/resources/", *TITLE = L"Cider Setup";
 enum { PAGE_LINK = 100, CHOOSE, GO, CANCEL, AGAIN, START, CLOSE, REMOVE, KEEP, BAR, STEP, LICENCE, LINK };       // the controls; tests/setup.py uses these numbers
 enum { M_PROGRESS = WM_APP + 1, M_DONE, M_FAILED };
-static HWND window; static HFONT body_font, title_font; static Places *places; static std::unique_ptr<Safari> safari; static std::thread worker; static bool background, closing, removed, removing; static int left_, top_, dpi = 96;
+static HWND window; static HFONT body_font, bold_font, title_font; static Places *places; static std::unique_ptr<Safari> safari; static std::thread worker; static bool background, closing, removed, removing; static int left_, top_, dpi = 96;
 static std::function<void()> page;                      // makes the present page again, for another scale
 static std::vector<HWND> controls;
 
@@ -58,7 +58,13 @@ static void work(const wchar_t *title, bool cancel, std::function<void(const Pro
 }
 static std::function<void()> next;                      // what follows when the work is done
 
-static void done_page() { show([] { begin(L"Safari is ready"); text(L"Start it with \x201cSafari\x201d on the desktop or in the Start menu. The first start takes a little longer."); text(L"To remove it: Windows Settings, Apps, Cider."); button(L"Close", CLOSE); button(L"Start Safari", START, true); }); }
+static void done_page() { show([] { begin(L"Safari is ready"); text(L"Start it with \x201cSafari\x201d on the desktop or in the Start menu. The first start takes a little longer.");
+    text(L"Where things are", bold_font, -1, 6);
+    text(L"\x2022  Menus: rest the pointer on the small handle in the middle of the window\x2019s top edge. The Mac menus slide out: Safari, File, Edit, View and so on.", nullptr, -1, 6);
+    text(L"\x2022  Settings: Ctrl + comma, or the menu Safari \x203a Settings\x2026 For example \x201cGeneral\x201d for the home page and the downloads folder, \x201cSearch\x201d for the search engine, \x201cTabs\x201d for how tabs look.", nullptr, -1, 6);
+    text(L"\x2022  Keys: Ctrl takes the place of the Mac\x2019s Command key. Ctrl + T opens a tab, Ctrl + L goes to the address, Ctrl + F searches in the page.", nullptr, -1, 6);
+    text(L"\x2022  Move the window by the free places beside the address; a double click there enlarges it, another one brings it back.");
+    text(L"To remove it: Windows Settings, Apps, Cider."); button(L"Close", CLOSE); button(L"Start Safari", START, true); }); }
 static void installed_page() { show([] { begin(L"Cider is installed"); text(L"Safari is in " + places->target + L"."); button(L"Remove\x2026", REMOVE); button(L"Start Safari", START, true); }); }
 static void go() { next = done_page; work(L"Installing Safari", true, [](const Progress &p) { install(*places, *safari, p); }); }
 static void licence_page() {
@@ -98,7 +104,7 @@ static void remove_now() {
     work(L"Removing", false, [keep](const Progress &p) { uninstall(*places, keep, p); });
 }
 static void fonts() {
-    if (body_font) { DeleteObject(body_font); DeleteObject(title_font); } auto f = [](int size, int weight) { return CreateFontW(-S(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, weight > 400 ? L"Segoe UI Semibold" : L"Segoe UI"); }; body_font = f(14, 400); title_font = f(22, 600);
+    if (body_font) { DeleteObject(body_font); DeleteObject(bold_font); DeleteObject(title_font); } auto f = [](int size, int weight) { return CreateFontW(-S(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, weight > 400 ? L"Segoe UI Semibold" : L"Segoe UI"); }; body_font = f(14, 400); bold_font = f(14, 600); title_font = f(22, 600);
 }
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {

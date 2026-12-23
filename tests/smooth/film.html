@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><title>Film</title>
+<!-- A film that starts by itself, or with ?mse from pieces, as the large sites do. Its bottom rows say the picture's number (make-film.sh). -->
+<style>body{margin:0;background:#fff}#m{width:4px;height:4px;background:#f0f}#box{width:960px;height:540px;background:#0a0}video{width:960px;height:540px;display:block}</style><div id=m></div><div id=box></div><pre id=log></pre>
+<script>
+const o = new URLSearchParams(location.search), v = document.createElement('video'), f = o.get('f') || 'film60'; v.muted = true; v.playsInline = true; const say = (...x) => log.append(Math.round(performance.now()) + ' ' + x.join(' ') + '\n')
+for (const e of 'loadstart loadedmetadata loadeddata canplay playing waiting stalled resize ended error'.split(' ')) v.addEventListener(e, () => say(e))
+setTimeout(async () => {
+    box.append(v)
+    if (!o.has('mse')) { v.src = f + '.mp4'; v.play(); return }
+    const m = new MediaSource; v.src = URL.createObjectURL(m); await new Promise(d => m.onsourceopen = d); const b = m.addSourceBuffer(`video/mp4; codecs="avc1.64${f.includes('1080') ? '0032' : '0020'}"`), r = (await fetch(f + '-frag.mp4')).body.getReader()
+    v.play(); for (let x; !(x = await r.read()).done;) { b.appendBuffer(x.value); await new Promise(d => b.onupdateend = d) }
+}, 1500)
+</script>

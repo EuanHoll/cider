@@ -1,5 +1,7 @@
 // Safari's SwiftUI views may use SwiftUI features newer than Darling's. Swift then cannot work out the type of the view's
 // body and aborts. Here such a view is drawn as an EmptyView instead (and a view modifier as an EmptyModifier).
+#include <dlfcn.h>
+#include <libunwind.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
@@ -12,7 +14,17 @@
 
 // While a check runs on this thread, abort() returns to the check.
 static __thread jmp_buf *guard;
-static void sow_abort(void) { if (guard) longjmp(*guard, 1); abort(); __builtin_unreachable(); }
+// Darling's frameworks end the program in functions they don't have. Those return nothing (0) to whoever called them instead, as other missing functions do.
+static void leave(void) {
+    unw_context_t here; unw_cursor_t c; if (unw_getcontext(&here) || unw_init_local(&c, &here)) return; Dl_info from = { 0 }; int inside = 0;
+    for (int i = 0; i < 8 && unw_step(&c) > 0; i++) {
+        unw_word_t at = 0; Dl_info d; unw_get_reg(&c, UNW_REG_IP, &at); if (!dladdr((void *)(at - 1), &d) || !d.dli_fname) return;
+        if (!inside) { if (strstr(d.dli_fname, "libsafari_compat")) continue; if (!strstr(d.dli_fname, "/CoreText.framework/") && !strstr(d.dli_fname, "/CoreGraphics.framework/") && !strstr(d.dli_fname, "/AppKit.framework/") && !strstr(d.dli_fname, "/QuartzCore.framework/")) return; from = d; inside = 1; continue; }
+        if (d.dli_fbase == from.dli_fbase) { if (++inside > 3) return; from = d; continue; }
+        fprintf(stderr, "[gap] %s would have ended the program\n", from.dli_sname ?: "a function"); unw_set_reg(&c, UNW_X86_64_RAX, 0); __asm__ volatile("xorps %%xmm0, %%xmm0" ::: "xmm0"); unw_resume(&c); return;
+    }
+}
+static void sow_abort(void) { if (guard) longjmp(*guard, 1); leave(); abort(); __builtin_unreachable(); }
 INTERPOSE_SYM(sow_abort, abort);
 
 

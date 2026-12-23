@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8><title>Moving</title>
+<!-- Things that move evenly, for native/tests/smooth.py: it reads from each picture where they are. Magenta marks the page's corner. -->
+<style>body{margin:0;background:#fff;overflow:hidden}#m{width:4px;height:4px;background:#f0f}.r{position:relative;height:8px;margin:4px 0}.b{position:absolute;left:0;top:0;width:32px;height:8px;background:#000}
+@keyframes go{to{transform:translateX(600px)}}@keyframes fade{to{opacity:0}}
+#css{animation:go 2s linear infinite alternate}#opacity{width:600px;animation:fade 2s linear infinite alternate}</style>
+<div id=m></div><div class=r><div class=b id=css></div></div><div class=r><div class=b id=opacity></div></div><div class=r><div class=b id=style></div></div><div class=r><div class=b id=layer style="will-change:transform"></div></div>
+<div class=r><div class=b id=web></div></div><p style="font:14px sans-serif">CSS transform, CSS opacity, a script that sets left, a script that sets a transform, element.animate()</p>
+<script>
+web.animate([{transform:'none'},{transform:'translateX(600px)'}],{duration:2000,iterations:Infinity,direction:'alternate'})
+const at = t => { const x = t / 2000 % 2; return 600 * (x > 1 ? 2 - x : x) }
+requestAnimationFrame(function f(t) { style.style.left = at(t) + 'px'; layer.style.transform = `translateX(${at(t)}px)`; requestAnimationFrame(f) })
+</script>

@@ -17,7 +17,7 @@ static uint32_t my_notify(const char *n, int *t, dispatch_queue_t q, notify_hand
 extern void SOWDisableUnsupported(void);
 extern void SOWMediaOpened(const char *);
 static void *my_dlopen(const char *p, int m) { void *r = dlopen(p, m); if (r) SOWMediaOpened(p);
-    if (!r && p && strstr(p, "/libFontRegistry.dylib")) r = dlopen("/usr/local/lib/libsafari_soft.dylib", m);  // WebKit stops without it; stubs/soft.m
+    if (!r && p && (strstr(p, "/libFontRegistry.dylib") || strstr(p, "networkextension.dylib"))) r = dlopen("/usr/local/lib/libsafari_soft.dylib", m);  // WebKit stops without it; stubs/soft.m
     if (r) SOWDisableUnsupported(); if (!r) LOG("dlopen(%s) failed", p); return r; }
 INTERPOSE(my_create, dispatch_queue_create);
 INTERPOSE(my_create_wt, create_wt);

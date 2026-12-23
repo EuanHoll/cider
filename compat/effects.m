@@ -15,7 +15,10 @@ static void draw(NSVisualEffectView *self, SEL s, NSRect r) {
             BOOL dark = [self.effectiveAppearance.name rangeOfString:@"Dark"].length != 0;
             c = [NSColor colorWithCalibratedWhite:dark ? 0.17 : 0.98 alpha:1]; break;
         }
-        default: c = NSColor.windowBackgroundColor;
+        default:
+            // A card on the start page lets what is behind it through. Safari's own white over it is there only until the first click on the card.
+            if ([self.superview isKindOfClass:objc_getClass("StartPageCollectionView")]) c = [NSColor colorWithCalibratedWhite:1 alpha:[self.effectiveAppearance.name rangeOfString:@"Dark"].length ? 0.08 : 0.6];
+            else c = NSColor.windowBackgroundColor;
     }
     [c setFill]; CGFloat radius = self._materialCornerRadius ?: self.layer.cornerRadius;
     if (!radius && self.material == NSVisualEffectMaterialSelection && NSWidth(self.bounds) > 100) radius = 8;  // rows are rounded in macOS 26

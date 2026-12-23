@@ -3,6 +3,7 @@
 // service sends its context ports there.
 #include <IOSurface/IOSurface.h>
 #include <mach/mach.h>
+#include <mach/notify.h>
 #include <objc/runtime.h>
 #include <pthread.h>
 #include <servers/bootstrap.h>
@@ -40,6 +41,15 @@ static kern_return_t find(mach_port_t space, const name_t name, mach_port_t *out
     pthread_mutex_unlock(&lock); return r;
 }
 #define SWAP(new, old) __attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } i_##new = { (const void *)new, (const void *)old };
+
+// A host wants to hear when its context ends. When a page hides its film and shows it again, a second host asks for the same context: the kernel puts
+// its request in the place of the first one's, but if that host is gone already it still says "invalid capability", and the film stayed away. Asked again
+// it hands back the request it just took, and all is well.
+static kern_return_t hear(ipc_space_t space, mach_port_name_t name, mach_msg_id_t id, mach_port_mscount_t sync, mach_port_t to, mach_msg_type_name_t as, mach_port_t *before) {
+    kern_return_t r = mach_port_request_notification(space, name, id, sync, to, as, before);
+    return r == KERN_INVALID_CAPABILITY && id == MACH_NOTIFY_DEAD_NAME && as == MACH_MSG_TYPE_MAKE_SEND_ONCE ? mach_port_request_notification(space, name, id, sync, to, as, before) : r;
+}
+SWAP(hear, mach_port_request_notification)
 
 // The context ends each frame with a write lock of its surface, to get the picture into memory. Where the driver cannot share that memory (WSL),
 // OpenGL copies the picture at the lock, but only if nobody wrote the surface since its last copy, and the write lock itself counts as writing: the

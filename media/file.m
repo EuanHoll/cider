@@ -1,8 +1,8 @@
 #import "file.h"
 #include <unistd.h>
 
-@interface SOWPull : NSObject { @public NSURLSessionDataTask *task; uint64_t asked, at, got; BOOL dead; } @end
-@implementation SOWPull - (void)dealloc { [task release]; [super dealloc]; } @end
+@interface SOWPull : NSObject { @public NSURLSessionDataTask *task; uint64_t asked, at, got; BOOL dead; NSMutableData *all; NSURL *from; double since; void (^done)(NSData *, NSURL *, double); } @end
+@implementation SOWPull - (void)dealloc { [task release]; [all release]; [from release]; [done release]; [super dealloc]; } @end
 
 @implementation SOWFile
 - (id)initWithURL:(NSURL *)u {
@@ -28,12 +28,26 @@
     SOWPull *p = [[SOWPull new] autorelease]; NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url]; [r setValue:[NSString stringWithFormat:@"bytes=%llu-", at] forHTTPHeaderField:@"Range"]; [r setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
     p->asked = p->at = at; p->task = [[session dataTaskWithRequest:r] retain]; [pulls addObject:p]; [p->task resume];
 }
+- (void)get:(NSURL *)u from:(uint64_t)a length:(uint64_t)n done:(void (^)(NSData *, NSURL *, double))done {
+    if (closed) return; SOWPull *p = [[SOWPull new] autorelease]; NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:u]; if (n) [r setValue:[NSString stringWithFormat:@"bytes=%llu-%llu", a, a + n - 1] forHTTPHeaderField:@"Range"];
+    p->asked = n; p->all = [NSMutableData new]; p->done = [done copy]; p->since = CFAbsoluteTimeGetCurrent(); p->task = [[session dataTaskWithRequest:r] retain]; [pulls addObject:p]; [p->task resume]; [self watch:p had:0];
+}
+// Every request ends once, also one that WebKit's session says nothing more about: after a refused answer, or when the server is silent.
+- (void)end:(SOWPull *)p with:(NSData *)d { if (![pulls containsObject:p]) return; [[p retain] autorelease]; [pulls removeObject:p]; p->done(d, p->from, CFAbsoluteTimeGetCurrent() - p->since); }
+- (void)watch:(SOWPull *)p had:(NSUInteger)n {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), work, ^{ @autoreleasepool {
+        if (closed || ![pulls containsObject:p]) return; if (p->all.length > n) { [self watch:p had:p->all.length]; return; }
+        LOG("stream: nothing comes for %s", p->task.originalRequest.URL.path.UTF8String); [p->task cancel]; [self end:p with:nil];
+    } });
+}
 - (SOWPull *)pullOf:(NSURLSessionTask *)t { for (SOWPull *p in pulls) if (p->task == t) return [[p retain] autorelease]; return nil; }
 - (void)fail:(NSError *)e { if (failure || closed) return; LOG("film: %s", e.description.UTF8String); failure = [(e ?: [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorBadServerResponse userInfo:nil]) retain]; if (news) news(); }
 
 - (void)URLSession:(id)s dataTask:(NSURLSessionDataTask *)t didReceiveResponse:(NSURLResponse *)r completionHandler:(void (^)(NSURLSessionResponseDisposition))go {
     go = [[go copy] autorelease]; dispatch_async(work, ^{ @autoreleasepool {
-        SOWPull *p = [self pullOf:t]; if (!p || closed) { go(NSURLSessionResponseCancel); return; } if (!final) final = [r.URL retain];
+        SOWPull *p = [self pullOf:t]; if (!p || closed) { go(NSURLSessionResponseCancel); return; }
+        if (p->all) { long s = [r isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)r).statusCode : 200; p->from = [r.URL retain]; p->dead = s >= 400 || (p->asked && s == 200 && r.expectedContentLength > (long long)p->asked); if (p->dead) LOG("stream: %ld for %s", s, r.URL.path.UTF8String); go(p->dead ? NSURLSessionResponseCancel : NSURLSessionResponseAllow); if (p->dead) [self end:p with:nil]; return; }
+        if (!final) final = [r.URL retain];
         long status = [r isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)r).statusCode : 200; NSString *range = nil; if (status == 206) for (NSString *k in ((NSHTTPURLResponse *)r).allHeaderFields) if (![k caseInsensitiveCompare:@"Content-Range"]) range = ((NSHTTPURLResponse *)r).allHeaderFields[k];
         if (status == 416 && size == UINT64_MAX) size = p->at; if (status >= 400) { go(NSURLSessionResponseCancel); if (status != 416) [self fail:nil]; return; }
         unsigned long long from = p->at, to = 0, all = 0; int n = range ? sscanf(range.UTF8String, "bytes %llu-%llu/%llu", &from, &to, &all) : 0;
@@ -43,7 +57,7 @@
 }
 - (void)URLSession:(id)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)d {
     dispatch_async(work, ^{ @autoreleasepool {
-        SOWPull *p = [self pullOf:t]; if (!p || closed) return; __block BOOL ok = YES;
+        SOWPull *p = [self pullOf:t]; if (!p || closed) return; __block BOOL ok = YES; if (p->all) { [p->all appendData:d]; return; }
         [d enumerateByteRangesUsingBlock:^(const void *b, NSRange r, BOOL *stop) { size_t done = 0; while (done < r.length) { ssize_t n = pwrite(fd, (char *)b + done, r.length - done, p->at + r.location + done); if (n <= 0) { ok = NO; *stop = YES; return; } done += n; } }];
         if (!ok) { [self fail:[NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil]]; return; }
         [self loadedFrom:p->at to:p->at + d.length]; p->at += d.length; p->got += d.length; empty = 0;
@@ -52,7 +66,7 @@
 }
 - (void)URLSession:(id)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
     dispatch_async(work, ^{ @autoreleasepool {
-        SOWPull *p = [self pullOf:t]; if (!p || closed) return; [pulls removeObject:p]; if (!e && size == UINT64_MAX) size = p->at;
+        SOWPull *p = [self pullOf:t]; if (!p || closed) return; if (p->all) { [self end:p with:e ? nil : p->all]; return; } [pulls removeObject:p]; if (!e && size == UINT64_MAX) size = p->at;
         if (!p->got && p->at < size && ++empty > 3) [self fail:e]; else if (news) news();
     } });
 }

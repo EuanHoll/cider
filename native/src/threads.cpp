@@ -160,7 +160,11 @@ static void to_context(Thread *t, CONTEXT *c) {
     c->R8 = t->r8; c->R9 = t->r9; c->R10 = t->r10; c->R11 = 0x246; c->R12 = t->r12; c->R13 = t->r13; c->R14 = t->r14; c->R15 = t->r15;
     c->EFlags = 0x246 | (u32)(t->carry & 1); memcpy(&c->Xmm0, t->xmm, sizeof t->xmm);
 }
-[[noreturn]] static void end_by_signal(int sig) { if (top_level || trace_level || (sig >= 4 && sig <= 11 && sig != 9 && sig != 10)) fprintf(stderr, "cider: process %d ended by signal %d\n", my_pid, sig); process_exit(128 + sig, sig); }
+[[noreturn]] static void end_by_signal(int sig) { if (top_level || trace_level || (sig >= 4 && sig <= 11 && sig != 9 && sig != 10)) {
+        fprintf(stderr, "cider: process %d ended by signal %d: %s\n", my_pid, sig, exe_path.c_str()); Thread *t = self(); if (t && t->fault_sig == sig && fault_report) fault_report(&t->fault_was, t->fault_addr);     // the fault that its own handler gave up on
+    }
+    process_exit(128 + sig, sig);
+}
 
 // At the end of a system call: run the handlers of waiting signals before going back.
 void signal_deliver_pending(Thread *t) {
@@ -176,14 +180,14 @@ void signal_deliver_pending(Thread *t) {
 static void deliver_fault(Thread *t) { build_frame(t, &t->fault, t->fault_sig, t->fault_code, t->fault_addr, t->fault_upper); RtlRestoreContext(&t->fault, nullptr); }
 bool signal_from_fault(Thread *t, CONTEXT *c, int sig, int code, u64 addr) {
     if (t->sigmask >> (sig - 1) & 1 || actions[sig].handler <= 1) return false;
-    t->fault = *c; t->fault.ContextFlags = CONTEXT_FULL; if (auto *u = upper_halves(c)) memcpy(t->fault_upper, u, 256); else memset(t->fault_upper, 0, 256); t->fault_sig = sig; t->fault_code = code; t->fault_addr = addr;
+    t->fault = t->fault_was = *c; t->fault.ContextFlags = CONTEXT_FULL; if (auto *u = upper_halves(c)) memcpy(t->fault_upper, u, 256); else memset(t->fault_upper, 0, 256); t->fault_sig = sig; t->fault_code = code; t->fault_addr = addr;
     c->Rip = (u64)deliver_fault; c->Rcx = (u64)t; c->Rsp = (t->host_rsp & ~15ull) - 0x28; return true;
 }
 void signal_send(Thread *t, int sig, int, u64) {
     std::atomic_ref(t->pending).fetch_or(1ull << (sig - 1)); io_signal(sig);
     if (t == self()) return;                            // delivered when this system call ends
     if (t->sigmask >> (sig - 1) & 1) return;
-    SetEvent(t->wake);
+    SetEvent(t->wake); library_interrupt(t);
     u64 bit = 1ull << (sig - 1); constexpr DWORD REQUEST = 0x40000000, BUSY = 0x18000000;       // CONTEXT_EXCEPTION_REQUEST and its answer
     for (;; SwitchToThread()) {
         FullContext full; CONTEXT &c = *full.c; c.ContextFlags |= REQUEST; bool done = false;
@@ -325,12 +329,19 @@ static u64 elfcall(Thread *t, u32 n, const u64 *a) {
     case 16: return ipc_unlink("sem", (char *)a[0]);
     case 17: { FileP f = ipc_file("shm", (char *)a[0], (int)a[1], (int)a[2] & 0777); return f ? (u64)fd_put(f, true) : (u64)-1; }
     case 18: return ipc_unlink("shm", (char *)a[0]);
-    case 0: return !strcmp((char *)a[0], "linux-vdso.so.1") ? 1 : !strcmp((char *)a[0], "cider-window") ? 2 : !strcmp((char *)a[0], "cider-gl") ? 3 : 0;                                       // dlopen
+    case 0: return !strcmp((char *)a[0], "linux-vdso.so.1") ? 1 : !strcmp((char *)a[0], "cider-window") ? 2 : !strcmp((char *)a[0], "cider-gl") ? 3 : !strcmp((char *)a[0], "cider-media") ? 4 : !strcmp((char *)a[0], "cider-sound") ? 5 : library_open((char *)a[0]);                                       // dlopen
     case 2: if (a[0] == 3) return strcmp((char *)a[1], "gl_call") ? 0 : ((u64 *)elf_calls)[35];
         if (a[0] == 2) return strcmp((char *)a[1], "window_call") ? 0 : ((u64 *)elf_calls)[34];
+        if (a[0] == 4) return strcmp((char *)a[1], "media_call") ? 0 : ((u64 *)elf_calls)[36];
+        if (a[0] == 5) return strcmp((char *)a[1], "sound_call") ? 0 : ((u64 *)elf_calls)[37];
+        if (a[0] > 5) return library_find(a[0], (char *)a[1]);
         return a[0] == 1 && !strcmp((char *)a[1], "__vdso_clock_gettime") ? (u64)fast_clock_gettime : 0;   // dlsym
     case 34: return window_call((u32)a[0], a[1]);
     case 35: return gl_call(a[0], (u64 *)a[1], a[2]);
+    case 36: return media_call((u32)a[0], a[1]);
+    case 37: return sound_call((u32)a[0], a[1]);
+    case 38: return library_call(t, (u32)t->rax >> 8 & 0xffff, a);
+    case 39: return path_expand((void *)a[0]);
     case 3: { static u64 msg = (u64)stub_alloc({'n', 'o', ' ', 'L', 'i', 'n', 'u', 'x', ' ', 'l', 'i', 'b', 'r', 'a', 'r', 'i', 'e', 's', 0}); return msg; }
     // Some of Darling's libraries insist on a Linux one (libX11, libEGL, ...). They get one whose functions all return 0:
     // no display, no context. Their users know that case, from a Linux without a screen.
@@ -364,8 +375,9 @@ static u64 elfcall(Thread *t, u32 n, const u64 *a) {
     die("loader function %u (elf_calls) is not implemented", n);
 }
 u64 elf_calls_table() {
-    u64 *table = (u64 *)stub_alloc(std::vector<u8>(36 * 8)); elf_calls = (u64)table;
-    for (u32 i = 0; i < 36; i++) {                      // 34 and 35: ours, for appkit/ and gl/
+    if (elf_calls) return elf_calls;
+    u64 *table = (u64 *)stub_alloc(std::vector<u8>(40 * 8)); elf_calls = (u64)table;
+    for (u32 i = 0; i < 40; i++) {                      // from 34 on: ours, for appkit/, gl/ and media/
         std::vector<u8> s = {0x49, 0x89, 0xca, 0x59, 0xb8, (u8)i, 0, 0, 0x7e, 0x49, 0xbb};     // mov r10, rcx; pop rcx; mov eax, NR_ELFCALL|i; mov r11, host_entry; jmp r11
         for (int k = 0; k < 8; k++) s.push_back((u8)((u64)host_entry >> k * 8));
         s.insert(s.end(), {0x41, 0xff, 0xe3});
@@ -375,8 +387,17 @@ u64 elf_calls_table() {
 }
 
 // ---- where every call from Mac code arrives ----
+// macOS gives each thread a class of work: what the user waits for goes before what can wait. libpthread keeps it in the thread's data. Windows' priorities do the same, but only
+// upwards: Windows gives a thread below the others nothing for seconds while all processors are busy, and if it holds a lock then, everything that needs the lock stands still too (the
+// program for the network did: WebKit ended it after 10 seconds, the page came after 15). Only where it was seen to help: the threads of Safari's own window go first, and the network's main
+// thread goes before its check of 20,000 stored files.
+static void follow(Thread *t, u64 q) {
+    static bool off = GetEnvironmentVariableA("CIDER_NO_CLASSES", 0, 0) != 0, window = exe_path.find(".app/Contents/MacOS/Safari") != std::string::npos, network = exe_path.find("WebKit.Networking") != std::string::npos;
+    t->qos = q; if (off || !(window || network)) return;
+    SetThreadPriority(GetCurrentThread(), t->tid == my_pid || window && q & 0x2000 ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_NORMAL);     // interactive
+}
 void host_dispatch(Thread *t) {
-    t->in_host = true;
+    t->in_host = true; if (t->fs) if (u64 q = peek((u64 *)t->fs + 4); q != t->qos && (q || t->tid == my_pid)) follow(t, q);     // a thread that ends may have given its data back already
     u32 nr = (u32)t->rax;
     u64 a[6] = {t->rdi, t->rsi, t->rdx, t->r10, t->r8, t->r9};
     t->carry = 0;
@@ -390,7 +411,9 @@ void host_dispatch(Thread *t) {
         t->carry = r < 0; t->rax = r < 0 ? -r : r;
     } else {
         if (nr == 15) sigreturn(t);
+        static DWORD slow = [] { char v[12]; return GetEnvironmentVariableA("CIDER_SLOW", v, sizeof v) ? atoi(v) : 0; }(); u64 began = slow ? GetTickCount64() : 0;
         t->rax = linux_syscall(t, nr, a);
+        if (slow && GetTickCount64() - began > slow && !(nr == 46 && a[0] >= 0x1000) && nr != 202 && nr != 232 && nr != 281 && nr != 441 && nr != 7 && nr != 270 && nr != 271 && nr != 35 && nr != 230) fprintf(stderr, "cider: %d.%d: system call %u(%llx, %llx, %llx, %llx, %llx) took %llu ms\n", my_pid, t->tid, nr, a[0], a[1], a[2], a[3], a[4], GetTickCount64() - began);
         if (trace_level) trace("%5d sys %u(%llx, %llx, %llx, %llx, %llx) = %lld\n", t->tid, nr, a[0], a[1], a[2], a[3], a[4], (i64)t->rax);
     }
     t->in_host = false;                                 // before the last look, so that signal_send() knows what we have seen
@@ -428,6 +451,7 @@ bool thread_syscall(Thread *t, u32 nr, const u64 *a, i64 &ret) {
     }
     case 62: case 200: case 234: case 129: case 297: {  // kill, tkill, tgkill, rt_sigqueueinfo, rt_tgsigqueueinfo
         bool group = nr == 62 || nr == 129; int sig = (int)a[nr == 234 || nr == 297 ? 2 : 1], id = (int)a[nr == 234 || nr == 297 ? 1 : 0]; ret = 0;
+        if (sig && where_from && GetEnvironmentVariableA("CIDER_FAULTS", 0, 0)) { fprintf(stderr, "cider: process %d %s sends signal %d to %d\n", my_pid, exe_path.c_str(), sig, id); where_from(); }
         if (group && id != my_pid) { ret = server(H_KILL, {(u64)(i64)id, (u64)sig}); return true; }
         if (group) { if (sig) signal_process(sig); return true; }
         Thread *to = thread_find(id); if (!to) ret = -3; else if (sig) signal_send(to, sig);

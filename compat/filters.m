@@ -4,34 +4,63 @@
 #import "sow.h"
 #import <CoreGraphics/CoreGraphicsPrivate.h>
 #include <dlfcn.h>
+#include <emmintrin.h>
 
 static void *(*currentState)(id); static CFTypeRef (*getStyle)(void *); static void (*setStyle)(void *, CFTypeRef);
 static id (*layerSurface)(id); static uint8_t *(*pixelBytes)(id); static size_t (*width)(id), (*height)(id), (*rowBytes)(id);
 
 static id top(id context) { NSArray *stack = nil; object_getInstanceVariable(context, "_layerStack", (void **)&stack); return stack.lastObject; }
 
-// One pass of a box d pixels wide over n pixels, seen from `ahead` pixels further on; outside the line is transparent.
-static void box(const uint8_t *in, uint8_t *out, size_t step, int n, int d, int ahead) {
-    unsigned sum[4] = { d / 2, d / 2, d / 2, d / 2 };
-    for (int i = 0; i < ahead && i < n; i++) for (int k = 0; k < 4; k++) sum[k] += in[i * step + k];
-    for (int i = 0; i < n; i++) {
-        int next = i + ahead, last = next - d; for (int k = 0; k < 4; k++) { if (next < n) sum[k] += in[next * step + k]; if (last >= 0 && last < n) sum[k] -= in[last * step + k]; out[i * 4 + k] = sum[k] / d; }
+// One pass of a box d rows high over n rows of WIDE bytes, seen from `ahead` rows further on; outside is transparent. All of a row at once: each byte has its own sum.
+#define WIDE 128
+static void box(const uint8_t *in, uint8_t *out, int n, int d, int ahead) {
+    static const uint8_t none[WIDE] __attribute__((aligned(16))); const __m128i zero = _mm_setzero_si128();
+    if (d <= 256) {
+        __m128i sum[WIDE / 8], part = _mm_set1_epi16((short)((65535 + d) / d)); for (int j = 0; j < WIDE / 8; j++) sum[j] = _mm_set1_epi16((short)(d / 2));
+        for (int i = -ahead; i < n; i++, out += i > 0 ? WIDE : 0) {
+            int next = i + ahead, last = next - d; const __m128i *x = (const __m128i *)(next < n ? in + (size_t)next * WIDE : none), *y = (const __m128i *)(last >= 0 ? in + (size_t)last * WIDE : none);
+            for (int j = 0; j < WIDE / 16; j++) {
+                __m128i u = _mm_load_si128(x + j), v = _mm_load_si128(y + j), l = _mm_add_epi16(sum[2 * j], _mm_sub_epi16(_mm_unpacklo_epi8(u, zero), _mm_unpacklo_epi8(v, zero))), h = _mm_add_epi16(sum[2 * j + 1], _mm_sub_epi16(_mm_unpackhi_epi8(u, zero), _mm_unpackhi_epi8(v, zero)));
+                sum[2 * j] = l; sum[2 * j + 1] = h; if (i >= 0) _mm_store_si128((__m128i *)out + j, _mm_packus_epi16(_mm_mulhi_epu16(l, part), _mm_mulhi_epu16(h, part)));
+            }
+        }
+        return;
+    }
+    uint32_t sum[WIDE]; for (int j = 0; j < WIDE; j++) sum[j] = d / 2; float part = 1.f / d;       // sums too large for 16 bits
+    for (int i = -ahead; i < n; i++) {
+        int next = i + ahead, last = next - d; const uint8_t *x = next < n ? in + (size_t)next * WIDE : none, *y = last >= 0 ? in + (size_t)last * WIDE : none;
+        for (int j = 0; j < WIDE; j++) sum[j] += x[j] - y[j]; if (i < 0) continue; for (int j = 0; j < WIDE; j++) out[j] = (uint8_t)(int)((float)(int)sum[j] * part); out += WIDE;
     }
 }
 // Three boxes after each other come close to a Gaussian (the filter effects specification describes this way).
-static void line(uint8_t *p, size_t step, int n, int d, uint8_t *a, uint8_t *b) {
-    int half = d / 2; if (d & 1) { box(p, a, step, n, d, half); box(a, b, 4, n, d, half); box(b, a, 4, n, d, half); }
-    else { box(p, a, step, n, d, half); box(a, b, 4, n, d, half - 1); box(b, a, 4, n, d + 1, half); }
-    for (int i = 0; i < n; i++) memcpy(p + i * step, a + i * 4, 4);
+static void strip(uint8_t *p, int n, int d, uint8_t *a, uint8_t *b) {
+    int half = d / 2; if (d & 1) { box(p, a, n, d, half); box(a, b, n, d, half); box(b, p, n, d, half); } else { box(p, a, n, d, half); box(a, b, n, d, half - 1); box(b, p, n, d + 1, half); }
 }
-static void blur(uint8_t *p, size_t row, int w, int h, CGFloat radius) {
+BOOL SOWEmpty(const uint32_t *l, int w) {  // quick: most of a layer is
+    int x = 0; for (; x + 16 <= w; x += 16) { const uint64_t *q = (const uint64_t *)(l + x); if (q[0] | q[1] | q[2] | q[3] | q[4] | q[5] | q[6] | q[7]) return NO; } for (; x < w; x++) if (l[x]) return NO; return YES;
+}
+void SOWBlur(uint8_t *p, size_t row, int w, int h, CGFloat radius) {
     int d = (int)(radius + .5); if (d < 2) return; int x0 = w, x1 = -1, y0 = h, y1 = -1;  // only where something is drawn
-    for (int y = 0; y < h; y++) { const uint32_t *l = (uint32_t *)(p + y * row); int a = 0, b = w - 1; while (a < w && !l[a]) a++; if (a == w) continue; while (!l[b]) b--; x0 = MIN(x0, a); x1 = MAX(x1, b); if (y0 == h) y0 = y; y1 = y; }
+    for (int y = 0; y < h; y++) { const uint32_t *l = (uint32_t *)(p + y * row); int a = 0, b = w - 1; if (SOWEmpty(l, w)) continue; while (!l[a]) a++; while (!l[b]) b--; x0 = MIN(x0, a); x1 = MAX(x1, b); if (y0 == h) y0 = y; y1 = y; }
     if (x1 < 0) return; int reach = d * 3 / 2 + 2; x0 = MAX(0, x0 - reach); y0 = MAX(0, y0 - reach); x1 = MIN(w - 1, x1 + reach); y1 = MIN(h - 1, y1 + reach); int cw = x1 - x0 + 1, ch = y1 - y0 + 1; p += y0 * row + x0 * 4;
-    void (^each)(int, void (^)(size_t, uint8_t *, uint8_t *)) = ^(int n, void (^f)(size_t, uint8_t *, uint8_t *)) {
-        dispatch_apply((n + 63) / 64, dispatch_get_global_queue(0, 0), ^(size_t g) { uint8_t *a = malloc(8 * (size_t)MAX(cw, ch)); if (!a) return; for (size_t i = g * 64; i < MIN(g * 64 + 64, (size_t)n); i++) f(i, a, a + 4 * (size_t)MAX(cw, ch)); free(a); });
+    enum { N = WIDE / 4 }; size_t most = (size_t)MAX(cw, ch) * WIDE;            // N lines or columns at a time, as rows of N pixels
+    void (^each)(int, void (^)(int, int, uint8_t *)) = ^(int n, void (^f)(int, int, uint8_t *)) {
+        void (^group)(size_t) = ^(size_t g) { uint8_t *t; if (posix_memalign((void **)&t, 64, 3 * most)) return; for (int i = (int)g * 4 * N; i < MIN((int)g * 4 * N + 4 * N, n); i += N) f(i, MIN(N, n - i), t); free(t); };
+        size_t groups = (n + 4 * N - 1) / (4 * N); if ((size_t)cw * ch < 1 << 16) for (size_t g = 0; g < groups; g++) group(g); else dispatch_apply(groups, dispatch_get_global_queue(0, 0), group);        // small ones are done before another thread wakes up
     };
-    each(ch, ^(size_t y, uint8_t *a, uint8_t *b) { line(p + y * row, 4, cw, d, a, b); }); each(cw, ^(size_t x, uint8_t *a, uint8_t *b) { line(p + x * 4, row, ch, d, a, b); });
+    each(ch, ^(int y, int n, uint8_t *t) {
+        if (n < N) memset(t, 0, (size_t)cw * WIDE); uint32_t *o = (uint32_t *)t; int k, x;
+        #define TURN(IN, INSTEP, OUT, OUTSTEP) { __m128i a = _mm_loadu_si128((__m128i *)(IN)), b = _mm_loadu_si128((__m128i *)((IN) + (INSTEP))), c = _mm_loadu_si128((__m128i *)((IN) + 2 * (INSTEP))), e = _mm_loadu_si128((__m128i *)((IN) + 3 * (INSTEP))), \
+            q = _mm_unpacklo_epi32(a, b), r = _mm_unpackhi_epi32(a, b), s = _mm_unpacklo_epi32(c, e), u = _mm_unpackhi_epi32(c, e); _mm_storeu_si128((__m128i *)(OUT), _mm_unpacklo_epi64(q, s)); _mm_storeu_si128((__m128i *)((OUT) + (OUTSTEP)), _mm_unpackhi_epi64(q, s)); \
+            _mm_storeu_si128((__m128i *)((OUT) + 2 * (OUTSTEP)), _mm_unpacklo_epi64(r, u)); _mm_storeu_si128((__m128i *)((OUT) + 3 * (OUTSTEP)), _mm_unpackhi_epi64(r, u)); }
+        for (k = 0; k < n; k += k + 4 <= n ? 4 : 1) { uint32_t *l = (uint32_t *)(p + (y + k) * row); x = 0; if (k + 4 <= n) { for (; x + 4 <= cw; x += 4) TURN(l + x, row / 4, o + x * N + k, N); for (; x < cw; x++) for (int j = 0; j < 4; j++) o[x * N + k + j] = l[x + j * (row / 4)]; } else for (; x < cw; x++) o[x * N + k] = l[x]; }
+        strip(t, cw, d, t + most, t + 2 * most);
+        for (k = 0; k < n; k += k + 4 <= n ? 4 : 1) { uint32_t *l = (uint32_t *)(p + (y + k) * row); x = 0; if (k + 4 <= n) { for (; x + 4 <= cw; x += 4) TURN(o + x * N + k, N, l + x, row / 4); for (; x < cw; x++) for (int j = 0; j < 4; j++) l[x + j * (row / 4)] = o[x * N + k + j]; } else for (; x < cw; x++) l[x] = o[x * N + k]; }
+    });
+    each(cw, ^(int x, int n, uint8_t *t) {
+        if (n < N) memset(t, 0, (size_t)ch * WIDE); for (int y = 0; y < ch; y++) memcpy(t + (size_t)y * WIDE, p + y * row + x * 4, n * 4);
+        strip(t, ch, d, t + most, t + 2 * most); for (int y = 0; y < ch; y++) memcpy(p + y * row + x * 4, t + (size_t)y * WIDE, n * 4);
+    });
 }
 static void recolor(uint8_t *p, size_t row, int w, int h, const CGFloat *m) {  // red, green, blue, alpha from red, green, blue, alpha and one; the colors not multiplied by alpha
     float f[20]; for (int i = 0; i < 20; i++) f[i] = m[i]; BOOL everywhere = f[19] > 0;
@@ -51,13 +80,14 @@ static void begin(id self, SEL s, id info) {
     CGStyleRef style = (CGStyleRef)getStyle(currentState(self)); CGStyleType type = CGStyleGetType(style); if (type != kCGStyleGaussianBlur && type != kCGStyleColorMatrix) { old_begin(self, s, info); return; }
     CFRetain(style); old_begin(self, s, info); setStyle(currentState(self), NULL); id layer = top(self); if (layer) objc_setAssociatedObject(layer, &key, (id)style, OBJC_ASSOCIATION_RETAIN); CFRelease(style);  // groups inside must not have it too
 }
+extern void SOWEndGroup(id context, id surface, void (^end)(void));  // painting.m
 static void end(id self, SEL s) {
     id layer = top(self); CGStyleRef style = layer ? (CGStyleRef)objc_getAssociatedObject(layer, &key) : NULL; id surface = style ? layerSurface(layer) : nil; uint8_t *p = surface ? pixelBytes(surface) : NULL;
     if (p && rowBytes(surface) >= width(surface) * 4) {
         const void *d = CGStyleGetData(style); size_t row = rowBytes(surface); int w = (int)width(surface), h = (int)height(surface);
-        if (CGStyleGetType(style) == kCGStyleGaussianBlur) blur(p, row, w, h, ((CGGaussianBlurStyle *)d)->radius); else recolor(p, row, w, h, ((CGColorMatrixStyle *)d)->matrix);
+        if (CGStyleGetType(style) == kCGStyleGaussianBlur) SOWBlur(p, row, w, h, ((CGGaussianBlurStyle *)d)->radius); else recolor(p, row, w, h, ((CGColorMatrixStyle *)d)->matrix);
     }
-    old_end(self, s);
+    SOWEndGroup(self, layer ? layerSurface(layer) : nil, ^{ old_end(self, s); });
 }
 
 #define GL_PROJECTION 0x1701

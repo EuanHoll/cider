@@ -2,7 +2,8 @@
 typedef struct { double x, y, width, height; } Rect;
 typedef const void *Ref;
 extern Ref CGIOSurfaceContextCreate(Ref surface, unsigned long width, unsigned long height, unsigned long component, unsigned long pixel, Ref space, unsigned info);
-extern Ref CGBitmapContextGetColorSpace(Ref context), CGImageCreateWithImageInRect(Ref image, Rect r);
+extern Ref CGBitmapContextGetColorSpace(Ref context), CGColorSpaceCreateDeviceRGB(void), CGImageCreateWithImageInRect(Ref image, Rect r);
+extern int CGContextGetType(Ref context);
 extern void CGContextDrawImage(Ref context, Rect r, Ref image), CGImageRelease(Ref image);
 extern unsigned long CGImageGetWidth(Ref image), CGImageGetHeight(Ref image);
 extern void CGPathAddRoundedRect(Ref path, Ref transform, Rect r, double w, double h);
@@ -11,7 +12,10 @@ PROVIDE_C(Ref, surfaceContext, "_CGIOSurfaceContextCreateWithOptions", (Ref surf
     unsigned long component, unsigned long pixel, Ref space, unsigned info, Ref options)) {
     return CGIOSurfaceContextCreate(surface, width, height, component, pixel, space, info);
 }
-PROVIDE_C(Ref, contextSpace, "_CGContextGetColorSpace", (Ref context)) { return CGBitmapContextGetColorSpace(context); }
+PROVIDE_C(Ref, contextSpace, "_CGContextGetColorSpace", (Ref context)) {
+    int type = CGContextGetType(context); if (type == 4 /* bitmap */ || type == 8 /* IOSurface */) return CGBitmapContextGetColorSpace(context);
+    static Ref rgb; if (!rgb) rgb = CGColorSpaceCreateDeviceRGB(); return rgb;             // a PDF: WebKit measures lines in one
+}
 
 // Draw the part `from` of an image, in the image's own pixels from its top left, into `to`.
 PROVIDE_C(void, drawPart, "_CGContextDrawImageFromRect", (Ref context, Rect to, Ref image, Rect from)) {

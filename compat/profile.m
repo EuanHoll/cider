@@ -1,4 +1,5 @@
 // Debug aid: SOW_PROFILE=20,10 looks at the main thread every 2 ms from second 20 on, for 10 seconds, and prints where it was:
+// (a helper process: a file /usr/local/lib/profile with "com.apple.WebKit.WebContent 20,10"; see /private/tmp/service-*.log)
 // a tree of calls with the share of the time that each took (from 2 % on). Only names from the Objective-C runtime and from exports.
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
@@ -44,9 +45,10 @@ static void show(SOWNode *n, int depth, int all) {
 @interface SOWNode (Count) - (int)n; @end
 @implementation SOWNode (Count) - (int)n { return n; } @end
 
+static char when[32];
 static void *run(void *main_) {
     @autoreleasepool {
-        int from = 20, length = 10; sscanf(getenv("SOW_PROFILE"), "%d,%d", &from, &length); sleep(from); fprintf(stderr, "[profile] begins\n"); on = 1;
+        int from = 20, length = 10; sscanf(when, "%d,%d", &from, &length); sleep(from); fprintf(stderr, "[profile] begins\n"); on = 1;
         for (int i = 0; i < length * 500 && count < MOST; i++) { pthread_kill((pthread_t)main_, SIGPROF); usleep(2000); }
         on = 0; usleep(20000); collect(); SOWNode *top = [[SOWNode alloc] init]; NSMutableDictionary *self_ = [NSMutableDictionary dictionary], *names = [NSMutableDictionary dictionary]; int busy = 0;
         for (int i = 0; i < count; i++) @autoreleasepool {
@@ -63,7 +65,8 @@ static void *run(void *main_) {
     return NULL;
 }
 __attribute__((constructor)) static void SOWInstallProfile(void) {
-    if (!getenv("SOW_PROFILE") || getenv("SOW_SERVICE") || !pthread_main_np()) return;
+    char who[128] = ""; const char *e = getenv("SOW_PROFILE"); FILE *f = e ? NULL : fopen("/usr/local/lib/profile", "r"); if (!pthread_main_np()) return;
+    if (e) { if (getenv("SOW_SERVICE")) return; strlcpy(when, e, sizeof when); } else { if (!f) return; int n = fscanf(f, "%127s %31s", who, when); fclose(f); if (n != 2 || strcmp(who, getprogname())) return; }
     looks = calloc(MOST, sizeof *looks); void *warm[4]; backtrace(warm, 4); // loads what backtrace needs outside the handler
     struct sigaction a = { .sa_sigaction = look, .sa_flags = SA_SIGINFO | SA_RESTART }; sigaction(SIGPROF, &a, NULL); pthread_t t; pthread_create(&t, NULL, run, pthread_self());
 }

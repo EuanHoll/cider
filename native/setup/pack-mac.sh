@@ -16,20 +16,21 @@ T
 thin() { find "$1" -type f -size +4k -print0 | xargs -0 -P 8 -n 20 bash "$W/thin"; }
 
 step "Apple's package, only to read"; sum=$(sha256sum "$1" | cut -d' ' -f1)
+link=$(grep "^$sum " "$N/setup/safari-links.txt" | cut -d' ' -f2 | tr -d '\r') || true; [ -n "$link" ] || { echo "add this image's SHA-256 and its address at Apple to setup/safari-links.txt: $sum"; exit 1; }
 if [ "$(cat "$W/apple.sum" 2>/dev/null)" != "$sum" ]; then
-    rm -rf "$W/apple" "$W/x"; mkdir -p "$W/apple" "$W/x"; 7z x "$1" "-o$W/x" -y >/dev/null; bsdtar -xf "$W"/x/*.pkg -C "$W/x" SafariPackage.pkg/Payload SafariPackage.pkg/PackageInfo
+    rm -rf "$W/apple.sum" "$W/apple" "$W/x"; mkdir -p "$W/apple" "$W/x"; 7z x "$1" "-o$W/x" -y >/dev/null; bsdtar -xf "$W"/x/*.pkg -C "$W/x" SafariPackage.pkg/Payload SafariPackage.pkg/PackageInfo
     bsdtar -xf "$W/x/SafariPackage.pkg/Payload" -C "$W/apple"
     python3 -I "$H/tools/inventory.py" "$W/x/SafariPackage.pkg/Payload" "$HOME/safari-work/bins.json" >/dev/null; python3 -I "$H/tools/needs.py" "$HOME/safari-work/bins.json" "$W/need.json" >/dev/null
     grep -oP '<pkg-info [^>]*identifier="\K[^"]+' "$W/x/SafariPackage.pkg/PackageInfo" > "$W/version"; grep -A1 CFBundleVersion "$W/apple/$A/Contents/version.plist" | grep -oP '<string>\K[^<]+' >> "$W/version"
     python3 -I "$N/setup/check.py" list "$W/apple" "$W/apple.list"; rm -rf "$W/x"; echo "$sum" > "$W/apple.sum"
 fi
 
-link=$(grep "^$sum " "$N/setup/safari-links.txt" | cut -d' ' -f2 | tr -d '\r') || true; [ -n "$link" ] || { echo "add this image's SHA-256 and its address at Apple to setup/safari-links.txt: $sum"; exit 1; }
 [ "$(curl -fsSI "$link" | tr -d '\r' | grep -i '^content-length:' | cut -d' ' -f2)" = "$(stat -Lc %s "$1")" ] || echo "WARNING: Apple does not have this image at $link any more"
 step "stubs and the compat library"; P=$W/prefix; rm -rf "$P"; mkdir -p "$P" "$W/stubs"
 python3 -I "$H/tools/compare.py" "$D" "$W/need.json" "$W/missing.json" > "$W/compare.txt"
 python3 -I "$H/tools/softlinks.py" "$W/apple/$A" "$D" > "$W/softlinks.json"; python3 -I "$H/tools/softframeworks.py" "$W/apple/$A" "$D" > "$W/softfw.json"
 python3 -I "$H/tools/stubgen.py" "$D" "$W/need.json" "$W/missing.json" "$W/softlinks.json" "$W/softfw.json" "$P" "$W/stubs"
+mkdir -p "$P/usr/lib"; PREFIX=$P bash "$H/scripts/build-swiftui.sh" install; find "$P" -name '*.slow' -delete                 # the quick SwiftUI, built before
 export DPREFIX=$P MEDIA_OBJ=$W/media CODECS_BUILD=$W/codecs TEXT_BUILD=$W/text; mkdir -p "$W/codecs" "$W/text"       # own work folders, so that nothing else is disturbed
 bash "$H/scripts/build-codecs.sh" & A=$!; bash "$H/scripts/build-text.sh" & B=$!; OBJ=$W/compat bash "$H/scripts/build-compat.sh"; bash "$H/scripts/build-symbols.sh"; wait $A; wait $B
 
@@ -42,7 +43,7 @@ V=Versions/A; (cd "$M/$F/WebKit.framework/$V/Frameworks"; rm -f WebKitLegacy.fra
     rm -f {northWestSouthEastResize,northEastSouthWestResize,northSouthResize,copy,move}Cursor.png textAreaResizeCorner{,@2x}.png missingImage{,@2x,@3x}.png ListButtonArrow{,@2x}.png ContentFilterBlockedPage.html linearSRGB.icc audio/Composite.wav)
 thin "$P"; cp -a --remove-destination "$P/." "$M/"
 
-step "windows, OpenGL, image libraries, fonts"; ls "$N"/build/libs/*.dylib >/dev/null || { echo "run build-libs.sh first"; exit 1; }
+step "windows, OpenGL, image libraries, fonts"; ls "$N"/build/libs/*.dylib >/dev/null && [ -e "$N/build/libs/libavcodec.dylib" ] || { echo "run build-libs.sh and build-ffmpeg.sh first"; exit 1; }
 said=$(bash "$N/scripts/build-appkit.sh" cg appkit gl stubs); echo "$said"; [[ $said != *FAILED* ]] || exit 1
 put() { local d="$M/$F/$1/Resources/Backends"; rm -rf "$d"/{X11,Wayland}.backend; install -D "$N/build/appkit/$2" "$d/Windows.backend/Contents/MacOS/Windows"; install -D "$N/appkit/$2.plist" "$d/Windows.backend/Contents/Info.plist"; }
 put CoreGraphics.framework/Versions/A CoreGraphics; put AppKit.framework/Versions/C AppKit
@@ -58,9 +59,9 @@ export Q; grep -v '^#' "$N/setup/darling-parts.txt" | grep -v ' -$' | xargs -P 8
 text() { local to=$1; shift; for f; do [ -s "$f" ] || { echo "no licence text for $to: $f"; exit 1; }; echo; cat "$f"; done > "$LIC/$to.txt"; }
 cp "$N/setup/licences.md" "$LIC/Read me.txt"; text "GPL 3 (Cider, Darling)" $SRC/LICENSE; text "Darling third party" $SRC/THIRD-PARTY-NOTICES.md; text "APSL 2 (XNU)" /root/native/darlingserver/duct-tape/xnu/APPLE_LICENSE
 C=$W/codecs; text "libwebp" $C/webp/{COPYING,PATENTS}; text "dav1d" $C/dav1d/COPYING; text "libavif, libyuv" $C/avif/LICENSE; text "HarfBuzz" $W/text/harfbuzz-*/COPYING
-text "Swift" /opt/darling/share/licenses/darling-swift-system/LICENSE.txt; text "FreeType" $S/freetype-2.14.1/docs/FTL.TXT; text "fontconfig" $S/fontconfig-2.16.0/COPYING; text "libpng" $S/libpng-1.6.50/LICENSE; text "libtiff" $S/tiff-4.7.0/LICENSE.md
-text "libjpeg-turbo" $S/libjpeg-turbo-2.1.5.1/{LICENSE.md,README.ijg}; text "giflib" $S/giflib-5.2.2/COPYING; sed -n 's/^# //p' "$P/usr/local/share/safari-on-windows/symbols.txt" > "$LIC/Framework7 icons.txt"
-for i in inter liberation dejavu-core; do text "Font $i" /usr/share/doc/fonts-$i/copyright; done; text "zlib" "$X/zlib-src/LICENSE"; text "xz" "$X/xz-src/COPYING"; text "bzip2" "$X/bzip2-src/LICENSE"; text "lzfse" "$X/lzfse-src/LICENSE"
+text "Swift" /opt/darling/share/licenses/darling-swift-system/LICENSE.txt; text "FreeType" $S/freetype-2.14.1/docs/FTL.TXT; text "fontconfig" $S/fontconfig-2.16.0/COPYING; text "Brotli" $S/brotli-1.1.0/LICENSE; text "libpng" $S/libpng-1.6.50/LICENSE; text "libtiff" $S/tiff-4.7.0/LICENSE.md
+text "ANGLE" $H/compat/licences/ANGLE.txt; text "libjpeg-turbo" $S/libjpeg-turbo-2.1.5.1/{LICENSE.md,README.ijg}; text "giflib" $S/giflib-5.2.2/COPYING; sed -n 's/^# //p' "$P/usr/local/share/safari-on-windows/symbols.txt" > "$LIC/Framework7 icons.txt"
+for i in inter liberation dejavu-core; do text "Font $i" /usr/share/doc/fonts-$i/copyright; done; text "FFmpeg" /root/src/native-media/ffmpeg/{LICENSE.md,COPYING.LGPLv2.1}; text "LLVM" "$N/build/llvm/src/llvm/LICENSE.TXT"; text "zlib" "$X/zlib-src/LICENSE"; text "xz" "$X/xz-src/COPYING"; text "bzip2" "$X/bzip2-src/LICENSE"; text "lzfse" "$X/lzfse-src/LICENSE"
 
 step "checks"; python3 -I "$N/setup/check.py" mac "$M" "$W/apple.list"
 step "packing"; cd "$M"; find . -mindepth 1 | LC_ALL=C sort | bsdtar -cf - --format odc --uid 0 --gid 0 -n -T - | xz -T8 -6 --block-size=16MiB > "$OUT/mac.cpio.xz.new"; mv "$OUT/mac.cpio.xz.new" "$OUT/mac.cpio.xz"

@@ -19,3 +19,6 @@ extern struct wordRange CFStringTokenizerGetCurrentTokenRange(void *);
 - (struct wordRange)advanceToNextToken { return words && CFStringTokenizerAdvanceToNextToken(words) ? CFStringTokenizerGetCurrentTokenRange(words) : (struct wordRange){ __LONG_MAX__, 0 }; }
 - (void)dealloc { if (words) CFRelease(words); [super dealloc]; }
 @end
+
+// NetworkExtension: whether an address belongs to a known tracker, asked for the UDP connections of WebRTC. Nothing here has Apple's list: 0 is "nothing special".
+long NEHelperTrackerGetDisposition(void *app, const void *domains, void *context, long *index) { return 0; }

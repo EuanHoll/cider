@@ -13,5 +13,6 @@ enum {
     EGL_SIZE,               // drawable, 0: width, 1: height
     EGL_SWAP,               // drawable
     EGL_INTERVAL,           // 0: show at once, others: wait for the screen
+    EGL_FILM,               // a protected film shows in the current drawable's next picture (film.cpp): process, film, its place x, y, width, height from the lower left corner, the part that shows in the same way
     EGL_LAST = 64
 };

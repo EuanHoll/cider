@@ -3,12 +3,16 @@
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd); SRC=${DARLING_SRC:-/root/src/darling}; D=/opt/darling/libexec/darling; P=${DPREFIX:-$HOME/.darling}
 SDK=$SRC/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk; F=System/Library/Frameworks; O=${OBJ:-/root/build/compat}; mkdir -p $O "$P/usr/local/lib"
-CF="-target x86_64-apple-macos11 -isysroot $SDK -I$SRC/src/external/corefoundation/include -I$SRC/src/external/IOKitUser/darling/include -I$SRC/framework-include -I$SRC/basic-headers -fblocks -fno-objc-arc -O1 -g -w -fno-modules -DDARLING"
+[ "$(cat $O/from 2>/dev/null)" = "$HERE" ] || { rm -f $O/*.o; echo "$HERE" > $O/from; }       # objects of another checkout are not this one's, however new
+CF="-target x86_64-apple-macos11 -isysroot $SDK -I$SRC/src/external/corefoundation/include -I$SRC/src/external/IOKitUser/darling/include -I$SRC/framework-include -I$SRC/basic-headers -I$SRC/src/startup/mldr/elfcalls -I$HERE/compat -fblocks -fno-objc-arc -O1 -g -w -fno-modules -DDARLING"
 for o in $O/*.m.o; do [ -e "$HERE/compat/$(basename "$o" .o)" ] || rm -f "$o"; done   # sources that are gone
-for f in "$HERE"/compat/*.m; do o=$O/$(basename "$f").o; { [ "$o" -nt "$f" ] || clang $CF -c "$f" -o "$o" || touch $O/failed; } & done; wait
+[ $O/protectedfilms.m.o -nt "$HERE/compat/playready.js" -a $O/protectedfilms.m.o -nt "$HERE/compat/filmlog.js" ] || rm -f $O/protectedfilms.m.o
+[ $O/useragent.m.o -nt "$HERE/compat/filmtry.js" ] || rm -f $O/useragent.m.o
+[ $O/pictures.m.o -nt "$HERE/native/media/media.h" ] || rm -f $O/pictures.m.o
+for f in "$HERE"/compat/*.m; do o=$O/$(basename "$f").o; { [ "$o" -nt "$f" ] || clang $CF -c "$f" -o "$o" || touch $O/failed; } & done; { bash "$HERE/scripts/build-layout.sh" $O || touch $O/failed; } & wait
 [ ! -e $O/failed ] || { rm $O/failed; exit 1; }
 clang -target x86_64-apple-macos13 -nostdlib -dynamiclib -fuse-ld=lld -Wl,-platform_version,macos,13.0,13.0 -Wl,-syslibroot,$D -Wl,-no_fixup_chains \
-  -Wl,-undefined,dynamic_lookup -install_name /usr/local/lib/libsafari_compat.dylib $O/*.o $D/usr/lib/libSystem.B.dylib $D/usr/lib/libobjc.A.dylib \
+  -Wl,-undefined,dynamic_lookup -install_name /usr/local/lib/libsafari_compat.dylib $O/*.o $D/usr/lib/libSystem.B.dylib $D/usr/lib/libobjc.A.dylib $D/usr/lib/libc++.1.dylib $D/usr/lib/libc++abi.dylib \
   $D/$F/CoreFoundation.framework/Versions/A/CoreFoundation $D/$F/Foundation.framework/Versions/C/Foundation $D/$F/AppKit.framework/Versions/C/AppKit \
   $D/$F/CoreGraphics.framework/Versions/A/CoreGraphics $D/$F/ImageIO.framework/Versions/A/ImageIO $D/$F/IOSurface.framework/Versions/A/IOSurface \
   $D/System/Library/PrivateFrameworks/ViewBridge.framework/Versions/A/ViewBridge \

@@ -52,6 +52,7 @@ static LoadedProgram load_image(const std::string &path, bool dylinker, std::str
             if (code) {
                 PatchCount n = patch_code((u8 *)at, s->filesize, !dylinker && !has_dylinker);
                 trace("load: %s %s at %llx: %zu gs, %zu syscall sites\n", path.c_str(), s->name, at, n.gs, n.calls);
+                if (dylinker && !s->fileoff) hook_paths(*f, at, slice);
             }
             vm_mprotect(at, page_up(s->vmsize), s->initprot);
             if (!s->fileoff && s->filesize) r.header = at;
@@ -94,11 +95,18 @@ static const char *image_of(u64 a, u64 &off) {
 static void mac_backtrace(CONTEXT *c) {
     u64 off; const char *im;
     if (readable(c->Rsp)) { u64 a = *(u64 *)c->Rsp; im = image_of(a, off); fprintf(stderr, "  [rsp] %llx %s + %llx\n", a, im, off); }
-    for (u64 fp = c->Rbp, i = 0; i < 24 && fp && !(fp & 7) && readable(fp) && readable(fp + 8); i++) {
+    for (u64 fp = c->Rbp, i = 0; i < 90 && fp && !(fp & 7) && readable(fp) && readable(fp + 8); i++) {
         u64 a = ((u64 *)fp)[1], next = *(u64 *)fp; if (!a) break;
         im = image_of(a, off); fprintf(stderr, "  %llx %s + %llx\n", a, im, off);
         if (next <= fp) break; fp = next;
     }
+}
+static void print_where() { if (!self()) return; CONTEXT m = {}; m.Rsp = self()->rsp; m.Rbp = self()->rbp; mac_backtrace(&m); }        // the call stack of the Mac code that is asking
+static void print_fault(CONTEXT *c, u64 address) {
+    u64 off; const char *im = image_of(c->Rip, off); fprintf(stderr, "  at %s + %llx, address %llx, rdi %llx rsi %llx rax %llx\n", im, off, address, c->Rdi, c->Rsi, c->Rax); mac_backtrace(c);
+    MEMORY_BASIC_INFORMATION m = {}; VirtualQuery((void *)address, &m, sizeof m); RegionInfo r; bool there = vm_query(address, r) && address >= r.start; VmGone g;
+    fprintf(stderr, "  %llx: state %lx protection %lx, %s %llx-%llx prot %d\n", address, m.State, m.Protect, there ? "in" : "free, before", there ? r.start : 0, there ? r.end : 0, there ? r.prot : 0);
+    if (vm_gone(address, g)) { fprintf(stderr, "  %llx-%llx was unmapped %llu ms ago by thread %lu (this is %lu):\n", g.lo, g.hi, GetTickCount64() - g.when, g.thread, GetCurrentThreadId()); for (u64 a : g.from) if (a) { im = image_of(a, off); fprintf(stderr, "    %llx %s + %llx\n", a, im, off); } }
 }
 static void crash_report(EXCEPTION_POINTERS *e) {
     CONTEXT *c = e->ContextRecord; auto *r = e->ExceptionRecord; u64 off; const char *im = image_of(c->Rip, off);
@@ -114,9 +122,14 @@ static void crash_report(EXCEPTION_POINTERS *e) {
     if (c->Rip > 0x7000'0000'0000 || c->Rip < 0x1000) return host_backtrace(*c);
     mac_backtrace(c);
 }
-// For finding out why a program hangs: CIDER_DUMP=5 shows after 5 seconds what every thread is doing.
+// For finding out why a program hangs: CIDER_DUMP=5 shows after 5 seconds what every thread is doing, CIDER_DUMP=0 whenever tests/stacks.py asks.
 static DWORD WINAPI dump_main(void *seconds) {
-    Sleep((DWORD)(u64)seconds * 1000); SymInitialize(GetCurrentProcess(), nullptr, TRUE);
+    HANDLE ask = seconds ? nullptr : CreateEventW(0, 0, 0, (L"Local\\cider-dump-" + std::to_wstring(GetCurrentProcessId())).c_str());
+    Sleep((DWORD)(u64)seconds * 1000);
+again:
+    if (ask) WaitForSingleObject(ask, INFINITE); static bool symbols = SymInitialize(GetCurrentProcess(), nullptr, TRUE);
+    static HANDLE turn = CreateMutexW(0, 0, L"Local\\cider-dump"); WaitForSingleObject(turn, 60000);        // one program after the other: they write to the same file
+    fprintf(stderr, "---- stacks of %lu\n", GetCurrentProcessId());
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); THREADENTRY32 e = {sizeof e};
     for (BOOL ok = Thread32First(snap, &e); ok; ok = Thread32Next(snap, &e)) {
         if (e.th32OwnerProcessID != GetCurrentProcessId() || e.th32ThreadID == GetCurrentThreadId()) continue;
@@ -124,16 +137,18 @@ static DWORD WINAPI dump_main(void *seconds) {
         SuspendThread(h); GetThreadContext(h, &c); ResumeThread(h);      // resumed first: it may hold a lock that printing needs
         Thread *t = nullptr; thread_each([&](Thread *x) { if (GetThreadId(x->handle) == e.th32ThreadID) t = x; });
         bool host = c.Rip > 0x7000'0000'0000; u64 off; const char *im = image_of(c.Rip, off);
-        fprintf(stderr, "---- thread %lu at %llx %s + %llx\n", e.th32ThreadID, c.Rip, im, off);
+        fprintf(stderr, "---- thread %lu at %llx %s + %llx\n", e.th32ThreadID, c.Rip, im, off); if (t) fprintf(stderr, "  number %d, signals waiting %llx, blocked %llx%s\n", t->tid, t->pending, t->sigmask, t->in_host ? "" : ", in Mac code");
         if (host) host_backtrace(c); else mac_backtrace(&c);
         if (host && t) { CONTEXT m = {}; m.Rsp = t->rsp; m.Rbp = t->rbp; fprintf(stderr, "  called from Mac code:\n"); mac_backtrace(&m); }
+        CloseHandle(h);
     }
-    return 0;
+    CloseHandle(snap); fprintf(stderr, "---- end of %lu\n", GetCurrentProcessId()); ReleaseMutex(turn); (void)symbols; if (ask) goto again; return 0;
 }
 
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *e) {
     DWORD code = e->ExceptionRecord->ExceptionCode; CONTEXT *c = e->ContextRecord;
     if (code < 0x80000000 || code == 0xe06d7363) return EXCEPTION_CONTINUE_SEARCH;       // information or a C++ exception of ours
+    if (c->Rip == peek_at) { c->Rax = 0; c->Rip += 3; return EXCEPTION_CONTINUE_EXECUTION; }
     Thread *t = self();
     bool access = code == EXCEPTION_ACCESS_VIOLATION; u64 how = access ? e->ExceptionRecord->ExceptionInformation[0] : 0, addr = access ? e->ExceptionRecord->ExceptionInformation[1] : c->Rip;
     if (access) {
@@ -188,6 +203,10 @@ int wmain(int argc, wchar_t **argv) {
         else usage();
     }
     if (!root.empty() && root[0] != L'\\') root = L"\\\\?\\" + root;       // for paths of more than 260 letters, which Safari's package has
+    if (instance) {                                     // names belong to a root: two copies of Cider with an instance each of the same name would share one server
+        wchar_t name[64]; GetEnvironmentVariableW(L"CIDER_SERVER", name, 50); u32 h = 2166136261; for (wchar_t w : root) h = (h ^ towlower(w)) * 16777619;
+        swprintf(name + wcslen(name), 10, L"-%08x", h); SetEnvironmentVariableW(L"CIDER_SERVER", name);
+    }
     if (instance && i + 1 == argc && !wcscmp(argv[i], L"stop")) return instance_stop();
     if (i >= argc) usage();
     if (!IsProcessorFeaturePresent(PF_RDWRFSGSBASE_AVAILABLE)) die("this Windows or processor does not allow setting the FS base (needs Windows 10 2004 or later, FSGSBASE)");
@@ -203,10 +222,10 @@ int wmain(int argc, wchar_t **argv) {
         start.args[0] = prog;
     }
     if (GetEnvironmentVariableA("CIDER_DUMP", v, sizeof v)) CloseHandle(CreateThread(0, 0, dump_main, (void *)(u64)atoi(v), 0, 0));
-    client_connect(start, started, want_pid); threads_init(start.ignored);
-    const std::string &prog = exe_path = start.program; cwd_set(start.cwd); umask_set((int)start.umask);
+    where_from = print_where; fault_report = print_fault; if (instance) ahead(start.program); client_connect(start, started, want_pid); threads_init(start.ignored);
+    const std::string &prog = exe_path = start.program; SetThreadDescription(GetCurrentThread(), utf8_to_wide(prog.substr(prog.rfind('/') + 1)).c_str()); cwd_set(start.cwd); umask_set((int)start.umask);
     Thread *t = self(); t->sigmask = start.sigmask; t->rpc_fd = rpc_socket_new();
-    commpage_setup();
+    commpage_setup(); program_name = prog; profile_init();
     std::string interpreter; LoadedProgram p = load_image(prog, false, &interpreter), d = {};
     u64 header = p.header, entry = p.entry;
     if (p.dynamic) { d = load_image(interpreter, true, nullptr); entry = d.entry; }

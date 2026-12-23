@@ -18,7 +18,10 @@ P
 }
 one() { f=$1; o=bin/${f%.*}
   case $f in
+    */big.c) $CC -dynamiclib -install_name /usr/local/lib/libbig.dylib -o ${DPREFIX:?}/usr/local/lib/libbig.dylib $f $S ;;
+    */live.m) $CC -dynamiclib -fno-objc-arc -install_name /usr/local/lib/liblive.dylib -o ${DPREFIX:?}/usr/local/lib/liblive.dylib $f $S $R/usr/lib/libobjc.A.dylib $R/$F/CoreFoundation.framework/Versions/A/CoreFoundation $R/$F/Foundation.framework/Versions/C/Foundation ;;
     raw.c) $CC -ffreestanding -fno-stack-protector -Wl,-e,_start -o $o $f && nodyld $o ;;
+    clips.m) $CC -fno-objc-arc -o $o $f $S $R/usr/lib/libobjc.A.dylib $R/$F/CoreFoundation.framework/Versions/A/CoreFoundation $R/$F/Foundation.framework/Versions/C/Foundation $R/$F/CoreGraphics.framework/Versions/A/CoreGraphics ;;
     *.m) $CC -fno-objc-arc -o $o $f $S $R/usr/lib/libobjc.A.dylib $R/$F/CoreFoundation.framework/Versions/A/CoreFoundation $R/$F/Foundation.framework/Versions/C/Foundation ;;
     *.cpp) $CC -nostdinc++ -isystem $SDK/usr/include/c++/v1 -std=c++17 -o $o $f $S $R/usr/lib/libc++.1.dylib ;;
     *) $CC -o $o $f $S ;;

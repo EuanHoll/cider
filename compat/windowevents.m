@@ -7,17 +7,42 @@
 // happens to be there is chosen while typing, and the next letter replaces the address.
 static NSPoint gPointer;
 static BOOL (*old_pointer)(id, SEL, id);
+// While a button is held, tracking areas hear nothing (unless they ask for it), and moves go only to areas under the pointer. Darling told all of
+// them about every move; WebKit takes such a move, which has no button, for the end of the pull, so pulling over text selected nothing.
+static BOOL asking, pulling; static NSPoint inWindow;
+static NSTrackingAreaOptions (*old_options)(id, SEL); static void (*old_inside)(id, SEL, BOOL);
+static NSTrackingAreaOptions areaOptions(NSTrackingArea *self, SEL s) {
+    NSTrackingAreaOptions o = old_options(self, s); if (!asking || ![NSThread isMainThread]) return o;
+    if (pulling && !(o & NSTrackingEnabledDuringMouseDrag)) return o & ~(NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingCursorUpdate);
+    if (o & NSTrackingMouseMoved && (pulling || !NSPointInRect(inWindow, ((NSRect (*)(id, SEL))objc_msgSend_stret)(self, sel_registerName("_rectInWindow"))))) o &= ~NSTrackingMouseMoved;
+    return o;
+}
+static void areaInside(NSTrackingArea *self, SEL s, BOOL inside) {
+    if (asking && pulling && [NSThread isMainThread] && !(old_options(self, @selector(options)) & NSTrackingEnabledDuringMouseDrag)) return;     // told when the button is up
+    old_inside(self, s, inside);
+}
+// The moves that Darling makes for them say nothing about how far. WebKit reads a picture's text only when the pointer really moved, and pages ask too (movementX).
+static CGFloat farX, farY; static id (*old_mouse)(id, SEL, NSEventType, NSPoint, NSUInteger, NSTimeInterval, NSInteger, id, NSInteger, NSInteger, float);
+@interface NSEvent (SOWMoved) - (void)_setDeltaX:(CGFloat)x deltaY:(CGFloat)y; @end
+static id mouse(id self, SEL s, NSEventType t, NSPoint p, NSUInteger keys, NSTimeInterval when, NSInteger window, id context, NSInteger n, NSInteger clicks, float pressure) {
+    id e = old_mouse(self, s, t, p, keys, when, window, context, n, clicks, pressure); if (asking && t == NSEventTypeMouseMoved && [NSThread isMainThread]) [e _setDeltaX:farX deltaY:farY]; return e;
+}
 static BOOL pointer(NSWindow *self, SEL s, id w) {
-    NSPoint p = [NSEvent mouseLocation];
+    NSPoint p = [NSEvent mouseLocation]; static NSPoint last; static CGFloat restX, restY; static BOOL known; if (known) restX += p.x - last.x, restY += last.y - p.y; known = YES; last = p;
+    farX = trunc(restX); farY = trunc(restY); restX -= farX; restY -= farY;        // whole points, as from the Mac; what is over counts for the next move
     if (NSEqualPoints(p, gPointer) && !self.isKeyWindow) return NO;
     gPointer = p;
-    return old_pointer(self, s, w);
+    BOOL before = asking, held = pulling; asking = YES; pulling = [NSEvent pressedMouseButtons] != 0; inWindow = [self mouseLocationOutsideOfEventStream];
+    BOOL set = old_pointer(self, s, w); asking = before; pulling = held; return set;
 }
 
 static void (*old_sendEvent)(NSApplication *, SEL, NSEvent *);
 static void sendEvent(NSApplication *self, SEL s, NSEvent *e) {
     NSEventType t = e.type; NSWindow *w = e.window, *key = self.keyWindow;
     if (t == NSEventTypeKeyDown) gPointer = [NSEvent mouseLocation];
+    if ((t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) && e.keyCode == 103 && [key isKindOfClass:objc_getClass("BrowserWindow")] && !key.attachedSheet) {      // F11: full screen, as in Windows' browsers
+        if (t == NSEventTypeKeyDown && !e.isARepeat) [key toggleFullScreen:nil]; return;
+    }
     // The window system keeps the keyboard on the window it was on when it was told of a new key window too early.
     if ((t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) && key && w != key && !self.modalWindow)
         e = [NSEvent keyEventWithType:t location:e.locationInWindow modifierFlags:e.modifierFlags timestamp:e.timestamp windowNumber:key.windowNumber context:nil
@@ -72,13 +97,17 @@ static void closeDocument(NSDocument *self, SEL s) {
 - (void)_setMainWindow:(NSWindow *)w;
 - (void)_updateOcclusionState;
 @end
+@interface NSView (SOWWindows) - (void)_setWindow:(NSWindow *)w; @end
+// The views leave the window while it is whole. Darling moves them out when the program's part of the window is gone already, and a page that
+// leaves a window still asks it: "Merge All Windows" ended Safari.
+static void emptyWindow(NSWindow *w) { NSView *top = w.contentView; while (top.superview) top = top.superview; [top _setWindow:nil]; }
 static void releaseWindows(NSApplication *self, SEL s) {
     NSMutableArray *all = nil; object_getInstanceVariable(self, "_windows", (void **)&all);
     for (NSInteger i = (NSInteger)all.count - 1; i >= 0; i--) {
         NSWindow *w = i < all.count ? all[i] : nil; if ([w retainCount] != 1) continue;
         if (w == self.keyWindow) [self _setKeyWindow:nil];
         if (w == self.mainWindow) [self _setMainWindow:nil];
-        [w retain]; [all removeObjectAtIndex:i]; [w release]; [self _updateOcclusionState];
+        [w retain]; [all removeObjectAtIndex:i]; if ([w retainCount] == 1) emptyWindow(w); [w release]; [self _updateOcclusionState];
     }
 }
 
@@ -132,7 +161,33 @@ static id hidden(id self, SEL s, long mode, id profile, id configuration, BOOL n
     if (small) for (NSWindowController *c in d.windowControllers) [c.window layoutIfNeeded];
     return d;
 }
+// Safari's window gives its name with a sign for Safari's developers about the page's process behind it, seen in Windows' taskbar: "Example Domain [SH]".
+static NSString *(*old_title)(id, SEL);
+static NSString *title(NSWindow *self, SEL s) { NSString *t = old_title(self, s); return [t hasSuffix:@" [SH]"] ? [t substringToIndex:t.length - 5] : t; }
+
+// The free places of a toolbar move the window, and a double click there makes it as large as the screen or small again. Darling's toolbar only
+// takes a press while the user changes what is in it.
+static void (*old_pressBar)(id, SEL, NSEvent *);
+static void pressBar(NSView *self, SEL s, NSEvent *e) {
+    NSToolbar *bar = [self respondsToSelector:@selector(toolbar)] ? [(id)self toolbar] : nil; if ([bar customizationPaletteIsRunning]) { old_pressBar(self, s, e); return; }
+    if (e.clickCount == 2) [self.window performZoom:nil]; else [self.window performWindowDragWithEvent:e];
+}
+// A space between two items is a view of its own, and so is what a wide item leaves free around its content: the window goes with these too.
+static void (*old_pressItem)(NSView *, SEL, NSEvent *);
+static void pressItem(NSView *self, SEL s, NSEvent *e) {
+    NSToolbarItem *i = nil; object_getInstanceVariable(self, "_toolbarItem", (void **)&i); NSString *n = i.itemIdentifier; NSView *bar = self.superview; while (bar && ![bar isKindOfClass:objc_getClass("NSToolbarView")]) bar = bar.superview;
+    BOOL space = [n isEqual:NSToolbarFlexibleSpaceItemIdentifier] || [n isEqual:NSToolbarSpaceItemIdentifier], beside = i.view && !NSPointInRect([i.view convertPoint:e.locationInWindow fromView:nil], i.view.bounds);
+    if (bar && (space || beside || (!i.view && !i.action))) pressBar(bar, s, e); else old_pressItem(self, s, e);
+}
+
 __attribute__((constructor)) static void install(void) {
+    Method made = class_getClassMethod([NSEvent class], @selector(mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:));
+    if (made && [NSClassFromString(@"NSEvent_mouse") instancesRespondToSelector:@selector(_setDeltaX:deltaY:)]) old_mouse = (void *)method_setImplementation(made, (IMP)mouse);
+    Method press = class_getInstanceMethod(objc_getClass("NSToolbarView"), @selector(mouseDown:)); if (press) old_pressBar = (void *)method_setImplementation(press, (IMP)pressBar);
+
+    Method item = class_getInstanceMethod(objc_getClass("NSToolbarItemView"), @selector(mouseDown:)); if (item) old_pressItem = (void *)method_setImplementation(item, (IMP)pressItem);
+    Class browser = objc_getClass("BrowserWindow"); Method t = browser ? class_getInstanceMethod(browser, @selector(title)) : NULL;
+    if (t) { old_title = (void *)method_getImplementation(t); class_replaceMethod(browser, @selector(title), (IMP)title, method_getTypeEncoding(t)); }
     Method h = class_getInstanceMethod(objc_getClass("BrowserDocumentController"), sel_registerName("createHiddenEmptyBrowserDocumentWithBrowsingMode:profileIdentifier:configuration:suppressSidebar:isPopupWindow:"));
     if (h) old_hidden = (void *)method_setImplementation(h, (IMP)hidden);
     Method b = class_getInstanceMethod(objc_getClass("BrowserWindowController"), @selector(showWindow:)); if (b) old_showBrowser = (void *)method_setImplementation(b, (IMP)showBrowser);
@@ -151,4 +206,6 @@ __attribute__((constructor)) static void install(void) {
     if ((m = class_getInstanceMethod([NSApplication class], sel_registerName("_performKeyEquivalent:")))) method_setImplementation(m, (IMP)shortcut);
     if ((m = class_getInstanceMethod([NSWindow class], @selector(makeKeyWindow)))) old_makeKey = (void *)method_setImplementation(m, (IMP)makeKey);
     if ((m = class_getInstanceMethod([NSWindow class], sel_registerName("platformWindowSetCursorEvent:")))) old_pointer = (void *)method_setImplementation(m, (IMP)pointer);
+    if ((m = class_getInstanceMethod([NSTrackingArea class], @selector(options)))) old_options = (void *)method_setImplementation(m, (IMP)areaOptions);
+    if ((m = class_getInstanceMethod([NSTrackingArea class], sel_registerName("_setMouseInside:")))) old_inside = (void *)method_setImplementation(m, (IMP)areaInside);
 }

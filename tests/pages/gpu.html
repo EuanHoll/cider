@@ -1,0 +1,3 @@
+<!doctype html><title>gpu</title><pre id=o></pre><script>
+const say=t=>o.textContent+=t+'\n';for(const k of['webgl','webgl2']){const g=document.createElement('canvas').getContext(k);const e=g&&g.getExtension('WEBGL_debug_renderer_info');say(k+': '+(g?g.getParameter(e?e.UNMASKED_RENDERER_WEBGL:g.RENDERER)+', '+g.getSupportedExtensions().length+' extensions, textures up to '+g.getParameter(g.MAX_TEXTURE_SIZE):'none'))}
+(async()=>{say('navigator.gpu: '+(navigator.gpu?'there':'none'));if(!navigator.gpu)return;try{const a=await navigator.gpu.requestAdapter();say('adapter: '+(a?JSON.stringify([a.info?.vendor,a.info?.architecture,a.info?.device]):'none'));if(a){const d=await a.requestDevice();say('device: '+(d?'yes':'no'))}}catch(e){say('WebGPU: '+e)}})()</script>

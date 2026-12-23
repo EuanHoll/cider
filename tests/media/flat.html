@@ -1,0 +1,10 @@
+<!doctype html><title>flat</title><style>canvas{width:120px;height:80px;margin:3px}body{font:12px sans-serif}</style>
+<p>Each shape has one colour, from its last corner. First row without a list of corners, second row with one, third row with one that has breaks.<br><script>
+const names=['POINTS','LINES','LINE_LOOP','LINE_STRIP','TRIANGLES','TRIANGLE_STRIP','TRIANGLE_FAN'];
+for(let row=0;row<3;row++){for(const k of names){const c=document.createElement('canvas');c.width=120;c.height=80;document.body.append(c);const g=c.getContext('webgl2',{preserveDrawingBuffer:true,antialias:false});
+const p=g.createProgram();for(const[t,x]of[[g.VERTEX_SHADER,'layout(location=0) in vec2 p;flat out uint w;void main(){w=uint(gl_VertexID);gl_PointSize=8.;gl_Position=vec4(p*.8,0,1);}'],[g.FRAGMENT_SHADER,'flat in uint w;out vec4 o;void main(){o=vec4(float(w&1u),float((w>>1)&1u)*.8+.1,float((w>>2)&1u)*.8+.1,1);}']]){const h=g.createShader(t);g.shaderSource(h,'#version 300 es\nprecision highp float;\n'+x);g.compileShader(h);g.attachShader(p,h)}g.linkProgram(p);g.useProgram(p);
+const at=[];for(let i=0;i<9;i++)at.push(...(k=='TRIANGLE_FAN'?(i?[Math.cos(i*.75),Math.sin(i*.75)]:[0,0]):[i/4-1,i%2?.9:-.9]));
+g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array(at),g.STATIC_DRAW);g.enableVertexAttribArray(0);g.vertexAttribPointer(0,2,g.FLOAT,false,0,0);g.clearColor(.9,.9,.9,1);g.clear(g.COLOR_BUFFER_BIT);
+if(!row)g.drawArrays(g[k],1-(k=='TRIANGLE_FAN'),k=='TRIANGLE_FAN'?9:8);else{const wide=k.length%2,end=wide?0xffffffff:0xffff,list=row==1?[8,7,6,5,4,3,2,1,0]:[0,1,2,3,end,4,5,6,7,8];g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ELEMENT_ARRAY_BUFFER,wide?new Uint32Array(list):new Uint16Array(list),g.STATIC_DRAW);g.drawElements(g[k],list.length,wide?g.UNSIGNED_INT:g.UNSIGNED_SHORT,0)}
+const copy=document.createElement('canvas');copy.width=120;copy.height=80;copy.getContext('2d').drawImage(c,0,0);c.replaceWith(copy);const e=g.getError();if(e)document.body.append('error '+e);g.getExtension('WEBGL_lose_context').loseContext()}document.body.append(document.createElement('br'))}
+</script>

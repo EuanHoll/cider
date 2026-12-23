@@ -16,6 +16,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -40,16 +41,18 @@ struct alignas(16) Thread {
     int tid = 0;
     HANDLE handle = 0, wake = 0;                        // `wake` interrupts and ends blocking waits
     u64 sigmask = 0, pending = 0, altstack = 0, altsize = 0;
-    CONTEXT fault; int fault_sig = 0, fault_code = 0; u64 fault_addr = 0; u8 fault_upper[256];    // a fault on its way to a signal handler
+    CONTEXT fault, fault_was; int fault_sig = 0, fault_code = 0; u64 fault_addr = 0; u8 fault_upper[256];    // a fault on its way to a signal handler; where it was, for a report
     u64 free_addr = 0, free_size = 0;                   // Mac stack to release when the thread ends
     int rpc_fd = -1;
     struct Slot *slot = nullptr; HANDLE ask = 0, answer = 0;                            // how it talks to the server (client.cpp)
     std::atomic<u32> *interrupt = nullptr;              // in the server: set when a signal waits for the thread served
+    u64 qos = ~0ull;                                    // its class of work, as last seen: see follow() in threads.cpp
     std::vector<u8> rpc_reply; std::vector<int> rpc_reply_fds;
     u64 futex_addr = 0; Thread *futex_next = nullptr; u32 futex_bits = 0;
 };
 Thread *self();
 struct Lock : SRWLOCK { Lock(); void lock() { AcquireSRWLockExclusive(this); } void unlock() { ReleaseSRWLockExclusive(this); } };      // a global lock; fork() takes them all
+extern void (*fault_report)(CONTEXT *, u64 address); extern void (*where_from)();                            // prints the call stack of the Mac code that is asking
 void locks_take(); void locks_release();
 void threads_fork(); void io_fork();                    // in the copy that fork() made
 Thread *thread_new(); void thread_free(Thread *t);
@@ -57,10 +60,17 @@ extern "C" void enter_mac(Thread *);                    // run Mac code at t->ri
 extern "C" [[noreturn]] void leave_mac(Thread *);
 extern "C" void host_entry();                           // where all Mac -> host calls arrive
 extern "C" void host_dispatch(Thread *);
+extern "C" u64 peek(const u64 *);                       // 0 where there is no memory (entry.asm, on_exception)
+extern "C" const u64 peek_at;
 u64 call_mac(u64 fn, u64 a = 0, u64 b = 0, u64 c = 0, u64 d = 0);
 u64 elf_calls_table();
-u64 gl_call(u64 what, const u64 *arguments, u64 n);      // gl.cpp: OpenGL, see gl/gl.h
+void gl_ahead(); u64 gl_call(u64 what, const u64 *arguments, u64 n);      // gl.cpp: OpenGL, see gl/gl.h
+u64 picture_due(double seconds);                         // gl.cpp: for the next picture of this thread, see WIN_DUE
 u64 window_call(u32 op, u64 arguments);                 // window.cpp: Mac windows, see window.h
+u64 media_call(u32 what, u64 argument);                 // media.cpp: Windows' decoders, see media/media.h
+u64 film_call(u32 what, u64 argument);                  // film.cpp: protected films, see media/film.h
+u64 library_open(const char *name), library_find(u64 library, const char *name), library_call(Thread *t, u32 n, const u64 *a); void library_interrupt(Thread *t);      // libraries.cpp: Vulkan and LLVM for Darling's Metal
+u64 sound_call(u32 what, u64 argument);                 // sound.cpp: WASAPI, see media/media.h
 void threads_init(u64 ignored);
 u64 signals_ignored(); int signal_process(int sig);
 u64 signals_waiting(Thread *t);
@@ -84,6 +94,7 @@ enum : u32 { NR_SPAWN = 0x7d000000, NR_ELFCALL = 0x7e000000, NR_CALLBACK_DONE = 
 // ---- code patching (patch.cpp) ----
 struct PatchCount { size_t gs = 0, calls = 0; };
 PatchCount patch_code(u8 *p, size_t n, bool any_syscall, bool short_gs = false);
+bool patch_calls(const u8 *p, size_t n);
 extern PatchCount patched;
 
 // ---- files (files.cpp) ----
@@ -123,8 +134,14 @@ void fd_place(int fd, FileP f, bool cloexec);           // at this number, inste
 void fd_each(const std::function<void(int fd, FileP f, bool cloexec)> &fn);
 u64 socket_file(const std::string &path, bool create, int &err);       // the number of the file that stands for a Unix socket
 std::wstring to_windows(const std::string &mac);         // where a (link-free) Mac path is
+std::string from_windows(std::wstring w);                // the Mac path of a file on a drive with a letter; else empty
+void note(i64 id, HICON icon, const char *title, const char *text, bool background); void note_clicked(i64 id);      // notes.cpp, window.cpp
+i64 place(double *to, bool again, bool background);         // place.cpp
+i64 read_text(const struct win_read &);                  // reading.cpp
+struct win_files; i64 files_dialog(HWND owner, const win_files &f, bool background); i64 files_answer(i64 id, char *to, i64 room);         // dialogs.cpp
 FileP text_file(const std::string &path, const std::string &text); FileP proc_open(const std::string &path); std::string proc_exe(int pid);      // proc.cpp
 FileP std_file(DWORD which); FileP memory_object(u64 size); std::string cwd_get(); int cwd_set(const std::string &path); int umask_set(int mask);
+std::string user_name();
 std::string wide_to_utf8(const std::wstring &w);
 std::wstring utf8_to_wide(const std::string &s);
 int errno_of(DWORD win_error);                          // as a Linux errno
@@ -157,12 +174,15 @@ enum { P_READ = 1, P_WRITE = 2, P_EXEC = 4 };
 enum { M_SHARED = 1, M_PRIVATE = 2, M_FIXED = 0x10, M_ANON = 0x20, M_NOREPLACE = 0x100000 };
 struct RegionInfo { u64 start, end; int prot; bool shared; std::string name; u64 off, file_id; };
 void vm_init();
+HANDLE vm_copy_ahead(File &f, u64 off, u64 len, int prot); extern void (*vm_copy_seen)(const File &f, u64 off, u64 len, int prot); void ahead(const std::string &program);      // ahead.cpp
 i64 vm_mmap(u64 addr, u64 len, int prot, int flags, FileP file, u64 off);
 i64 vm_munmap(u64 addr, u64 len);
 i64 vm_mprotect(u64 addr, u64 len, int prot);
 bool vm_fault(u64 addr, int access);                    // commit lazily reserved memory; false: a real fault
 HANDLE vm_find_object(u64 id, u64 &size);               // of a mapped memfd, by its id
 bool vm_query(u64 addr, RegionInfo &out);               // the region at or after addr
+struct VmGone { u64 lo, hi, when; u32 thread; u64 from[10]; };
+bool vm_gone(u64 addr, VmGone &out);                   // the last unmapping that took addr, if it was not long ago
 bool vm_syscall(Thread *t, u32 nr, const u64 *a, i64 &ret);
 void vm_touch(const void *p, u64 n);                    // make sure Windows can access lazily reserved memory
 
@@ -183,16 +203,17 @@ FileP remote_file(int id, int flags, const char *name);
 int rpc_socket_new();
 int fork_process(Thread *t);
 i64 spawn(Thread *t, const u64 *a, bool &replace);      // Darling's sys_posix_spawn(); replace: it is to run itself
-void hook_libsystem_kernel(File &f, u64 at, u64 slice); u64 spawn_original();
+void hook_libsystem_kernel(File &f, u64 at, u64 slice); void hook_paths(File &f, u64 at, u64 slice); int path_expand(void *args); u64 spawn_original();
 extern std::string exe_path;
 void host_backtrace(); void host_backtrace(CONTEXT c); bool readable(u64 a);
 std::vector<std::string> instance_env(); void instance_prepare();      // instance.cpp
 extern bool instance; int instance_stop();                                   // --instance: join a system that is up, or start it
+void profile_init(); void profile_frame(int top, int bottom); void profile_film(u64 window, const u32 *bits, int width, int height, const int (&sizes)[6]); extern std::string program_name;     // profile.cpp
 extern int trace_level;                                 // CIDER_TRACE=1: calls, 2: more
 void trace(const char *fmt, ...);
 [[noreturn]] void die(const char *fmt, ...);
 [[noreturn]] void process_exit(int code, int sig = 0);  // ended by a signal?
 
 enum { E_PERM = 1, E_NOENT = 2, E_INTR = 4, E_IO = 5, E_BADF = 9, E_AGAIN = 11, E_NOMEM = 12, E_ACCES = 13, E_FAULT = 14,
-       E_EXIST = 17, E_NOTDIR = 20, E_ISDIR = 21, E_INVAL = 22, E_NOTTY = 25, E_SPIPE = 29, E_PIPE = 32, E_RANGE = 34,
+       E_EXIST = 17, E_XDEV = 18, E_NOTDIR = 20, E_ISDIR = 21, E_INVAL = 22, E_NOTTY = 25, E_SPIPE = 29, E_PIPE = 32, E_RANGE = 34,
        E_NAMETOOLONG = 36, E_NOSYS = 38, E_NOTEMPTY = 39, E_LOOP = 40, E_NODATA = 61, E_OPNOTSUPP = 95, E_TIMEDOUT = 110 };

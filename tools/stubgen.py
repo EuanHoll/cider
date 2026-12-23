@@ -88,6 +88,8 @@ extern int dprintf(int, const char *, ...);
 #define PROVIDE(result, name, symbol, args) result name args __asm__(symbol); result name args
 '''
 
+VIEWS = {'NSScrollPocket'}    # views whose names do not say so; WebKit puts this one into its web view in full screen
+
 def source(symbols, plain=False):
     out, classes = [PLAIN] if plain else [PRELUDE, 'NSString *const gap_marker = @"safari-on-windows stub";'], set()
     for i, s in enumerate(sorted(symbols)):
@@ -95,7 +97,7 @@ def source(symbols, plain=False):
         if m:
             if m[1] not in classes:
                 classes.add(m[1])
-                sup = 'NSViewController' if m[1].endswith('ViewController') else 'NSView' if m[1].endswith('View') else 'NSObject'
+                sup = 'NSViewController' if m[1].endswith('ViewController') else 'NSView' if m[1].endswith('View') or m[1] in VIEWS else 'NSObject'
                 out.append(f'CLS({i}, "{m[1]}", {sup})')
         elif s in SPECIAL: out.append(SPECIAL[s])
         elif s.startswith('_OBJC_IVAR'): out.append(f'long v{i} __asm__("{s}") = 8;')

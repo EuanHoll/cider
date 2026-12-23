@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include "hb.h"
 #include "hb-ot.h"
+#include "hb-raster.h"
+#include <string.h>
 #include "shape.h"
 
 static void release(void *data) { CFRelease(data); }
@@ -48,4 +50,25 @@ __attribute__((visibility("default"))) unsigned sow_shape(CTFontRef font, const 
 __attribute__((visibility("default"))) unsigned sow_script(uint32_t c) { // 0: goes with the letters around it
     hb_script_t s = hb_unicode_script(hb_unicode_funcs_get_default(), c);
     return s == HB_SCRIPT_COMMON || s == HB_SCRIPT_INHERITED || s == HB_SCRIPT_UNKNOWN ? 0 : s;
+}
+
+__attribute__((visibility("default"))) int sow_color_glyph(CTFontRef font, unsigned glyph, double em, struct ColorGlyph *out) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; static CTFontRef last; static hb_font_t *hb; static hb_raster_paint_t *paint; pthread_mutex_lock(&lock); memset(out, 0, sizeof *out);
+    if (last != font) { // there is one such font; its tables are large
+        if (hb) { hb_font_destroy(hb); CFRelease(last); } last = CFRetain(font);
+        hb_face_t *face = hb_face_create_for_tables(table, (void *)font, NULL); hb_face_set_upem(face, CTFontGetUnitsPerEm(font)); hb = hb_font_create(face); hb_face_destroy(face);
+    }
+    hb_face_t *face = hb_font_get_face(hb); int has = hb_ot_color_glyph_has_paint(face, glyph) || hb_ot_color_glyph_get_layers(face, glyph, 0, NULL, NULL); hb_glyph_extents_t box;
+    if (has && em > 0 && (paint || (paint = hb_raster_paint_create_or_fail()))) {
+        hb_font_set_scale(hb, em * SHAPE_UNIT, em * SHAPE_UNIT); hb_raster_paint_reset(paint); hb_raster_paint_set_scale_factor(paint, SHAPE_UNIT, SHAPE_UNIT);
+        if (hb_font_get_glyph_extents(hb, glyph, &box) && hb_raster_paint_set_glyph_extents(paint, &box)) {
+            hb_raster_paint_glyph(paint, hb, glyph); hb_raster_image_t *i = hb_raster_paint_render(paint); hb_raster_extents_t e; if (i) hb_raster_image_get_extents(i, &e);
+            if (i && e.width && e.height && (out->pixels = malloc((size_t)e.width * e.height * 4))) {
+                out->x = e.x_origin; out->y = e.y_origin; out->width = e.width; out->height = e.height; const uint8_t *from = hb_raster_image_get_buffer(i);
+                for (unsigned y = 0; y < e.height; y++) memcpy((char *)out->pixels + (size_t)y * e.width * 4, from + (size_t)(e.height - 1 - y) * e.stride, e.width * 4);
+            }
+            if (i) hb_raster_paint_recycle_image(paint, i);
+        }
+    }
+    pthread_mutex_unlock(&lock); return has;
 }

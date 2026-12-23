@@ -25,6 +25,7 @@ extern CFURLRef LSCopyDefaultApplicationURLForURL(CFURLRef, UInt32, CFErrorRef *
 static CFURLRef defaultApplication(CFURLRef url, UInt32 roles, CFErrorRef *error) {
     NSString *scheme = [[(NSURL *)url scheme] lowercaseString];
     if ([scheme isEqual:@"http"] || [scheme isEqual:@"https"]) return CFBundleCopyBundleURL(CFBundleGetMainBundle());
+    extern CFURLRef SOWProgramForLink(CFURLRef); CFURLRef program = SOWProgramForLink(url); if (program) return program;
     return LSCopyDefaultApplicationURLForURL(url, roles, error);
 }
 __attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } iDefault = { (void *)defaultApplication, (void *)LSCopyDefaultApplicationURLForURL };

@@ -13,7 +13,7 @@ typedef int pid_t;
 // from darlingserver/duct-tape.h
 extern "C" {
 void dtape_init(const dtape_hooks_t *); void dtape_init_in_thread(); void dtape_timer_fired();
-dtape_task_t *dtape_task_create(dtape_task_t *parent, u32 nsid, void *context, int arch);
+dtape_task_t *dtape_task_create(dtape_task_t *parent, u32 nsid, void *context, int arch); void dtape_task_inherit_late(dtape_task_t *, dtape_task_t *parent);
 dtape_thread_t *dtape_thread_create(dtape_task_t *, u64 nsid, void *context);
 u32 dtape_task_self_trap(); u32 dtape_host_self_trap(); u32 dtape_thread_self_trap(); u32 dtape_mach_reply_port();
 u32 dtape_thread_get_special_reply_port(); u32 dtape_mk_timer_create();
@@ -78,9 +78,12 @@ void mach_run(const std::function<void()> &fn) {
     run_kernel(k, [&] { fn(); return 0; });
     if (k->slot) dtape_thread_exiting(k->d);
 }
-static void kernel_wait(KThread *k) {
+// may_end: a signal or the end of the process ends the wait, as thread_block's. A wait for a lock always lasts until its turn comes:
+// ending a wait takes other locks, and a thread has one entry for the lists of all locks, so taking one while listed for another ruins both lists.
+static void kernel_wait(KThread *k, bool may_end) {
     bool told = false; for (u64 end = __rdtsc() + 30000; k->suspended && __rdtsc() < end;) _mm_pause();       // most waits are short
     while (k->suspended) {
+        if (!may_end) { WaitForSingleObject(k->event, INFINITE); continue; }
         HANDLE h[2] = {k->event, k->t->wake};
         if (!told && interrupted(k->t)) { told = true; clear_wait(current_thread(), THREAD_INTERRUPTED); continue; }   // a signal ends the wait, if it may
         WaitForMultipleObjects(told ? 1 : 2, h, FALSE, k->p->dead ? 20 : INFINITE); if (k->p->dead) told = false;       // of a dead process: every wait
@@ -90,7 +93,7 @@ static void hook_suspend(void *c, dtape_thread_continuation_callback_f cont, voi
     auto *k = (KThread *)c;
     k->suspended = true;
     if (unlock) libsimple_lock_unlock(unlock);
-    kernel_wait(k);
+    kernel_wait(k, arg != nullptr);                     // only thread_block gives an argument
     if (cont) { k->cont = cont; k->cont_arg = arg; longjmp(k->top, 1); }
 }
 static void hook_resume(void *c) { auto *k = (KThread *)c; if (k->suspended.exchange(false)) SetEvent(k->event); }
@@ -103,7 +106,7 @@ KThread *mach_adopt() { KThread *k = kernel_thread(); k->t = thread_new(); cur =
 static DWORD WINAPI kernel_thread_main(void *p) {
     auto *k = (KThread *)p; cur = k; k->t = thread_new();
     dtape_thread_entering(k->d);
-    kernel_wait(k);
+    kernel_wait(k, false);
     auto start = std::exchange(k->cont, nullptr);
     run_kernel(k, [&] { start(k->cont_arg); return 0; });
     return 0;
@@ -163,6 +166,7 @@ static uintptr_t hook_map_file(void *c, int fd, size_t pages, int prot, uintptr_
     return r < 0 ? 0 : r;
 }
 static int hook_open_mapped(void *c, u64, u64 ino, bool, u64 *size) {
+    if (!ino) return -1;        // a mapped file has no number here: the entry gets a copy of its pages. Every other one that has none would be found instead
     { std::lock_guard g(objects_lock); auto i = objects.find(ino); FileP f = i == objects.end() ? nullptr : i->second.lock(); if (f) { *size = f->size; return fd_put(f, true, 4096); } }
     u64 o[8]; if (proc_call(P(c), Shared::Find, {(i64)ino}, o) <= 0) return -1;     // made by the process, and not seen here yet
     Wire w = {}; w.kind = File::Mem; w.flags = 2; w.handle = o[0]; w.size = o[1]; w.id = ino; strcpy(w.path, "/memfd:");
@@ -245,16 +249,18 @@ void mach_init() {
 void mach_task_new(Proc &p, Proc *from) {               // a task inherits its parent's special ports, or those of the program it replaces
     int uid, gid; mach_run([&] {
         p.task = dtape_task_create(from ? from->task : nullptr, p.pid, &p, ARCH);
-        if (p.top && p.pid != 1 && from) dtape_task_uidgid(p.task, 501, 20, &uid, &gid);       // a program of the user's, not a service
+        if (p.top && p.pid != 1 && (from || p.late)) dtape_task_uidgid(p.task, 501, 20, &uid, &gid);       // a program of the user's, not a service
         if (p.ports) { dtape_spawn_port_actions_apply(p.task, p.ports); dtape_spawn_port_actions_destroy(p.ports); p.ports = nullptr; }
     });
 }
+void mach_task_late(Proc &p, Proc &from) { int uid, gid; mach_run([&] { dtape_task_inherit_late(p.task, from.task); dtape_task_uidgid(p.task, 501, 20, &uid, &gid); }); }
 void mach_task_end(Proc &p) { mach_run([&] { dtape_task_t *t = p.task; dtape_task_dying(t); dtape_task_release(t); }); }
 int mach_ports_prepare(Proc &p, u64 names, u32 bootstrap, u32 registered) {
     std::vector<u32> n(bootstrap + registered); if (!proc_copy(*cur->p, names, n.data(), n.size() * 4, false)) return -E_FAULT;
     int r = 0; mach_run([&] { r = dtape_spawn_port_actions_prepare(n.data(), bootstrap, registered, &p.ports); }); return r;
 }
-void mach_loaded(Proc &p, u64 dyld_info, u64 size) { mach_run([&] { dtape_task_set_dyld_info(p.task, dyld_info, size); dtape_task_set_executable_path(p.task, p.path.c_str()); dtape_task_set_executable_uuid(p.task, p.uuid); }); }
+void mach_loaded(Proc &p, u64 dyld_info, u64 size) { mach_run([&] { dtape_task_set_dyld_info(p.task, dyld_info, size); dtape_task_set_executable_path(p.task, p.path.c_str()); dtape_task_set_executable_uuid(p.task, p.uuid);
+    int uid, gid; if (!p.path.compare(0, 14, "/Applications/")) dtape_task_uidgid(p.task, 501, 20, &uid, &gid); }); }      // an app's helper is the user's too, though launchd starts it
 
 HANDLE mach_thread_new(Proc &p, Slot *s) {
     auto *k = new KThread; k->p = &p; k->slot = s; k->t = thread_new(); k->id = k->t->tid = s->tid; cur = k;
@@ -433,6 +439,13 @@ static std::string settings[2];                         // from Darling's prefsd
     ON(fileport_makefd) int n = -1, e = dtape_fileport_makefd(task, c.port_name, &n); code = e == 0 ? 0 : e == 1 ? -E_INVAL : -E_AGAIN; if (!e) { reply_fds.push_back(fd_get(n)); fd_close(n); } r.fd = 0; END    // the reply holds an index into the descriptors sent along
     ON(register_shared_memory) code = fd() < 0 ? -E_BADF : -dtape_task_register_shared_memory(task, fd(), c.address, c.size); END
     ON(unregister_shared_memory) code = -dtape_task_unregister_shared_memory(task, c.address, c.size); END
+    ON(iosurface_retain) code = surface_retain(me.pid, fd() < 0 ? nullptr : fd_get(fd()), c.id_hint, c.flags & 1, r.surface_id); END
+    ON(iosurface_release) code = surface_release(me.pid, c.surface_id); END
+    ON(iosurface_lookup) if (FileP f = surface_find(me.pid, c.surface_id)) reply_fds.push_back(f); else code = -E_NOENT; r.memory_fd = 0; END
+    ON(iosurface_create_port) FileP f = fd() < 0 ? nullptr : surface_find(me.pid, c.surface_id, fd_get(fd())); int e = f ? dtape_fileport_makeport(task, fd(), &r.port_name) : 1; if (!f) for (int n : fds) fd_close(n); code = !e ? 0 : f ? -E_AGAIN : -E_NOENT; END
+    ON(iosurface_get_state) bool global = false; r.memory_users = r.holders = surface_holders(me.pid, c.surface_id, global); r.flags = global; if (!r.holders) code = -E_NOENT; END
+    OK(iosurface_set_usage) OK(iosurface_port_use_count)
+    case rpc_iosurface_copy_gpu_buffer::N: code = -E_NOENT; size = sizeof(rpc_iosurface_copy_gpu_buffer::Reply); break;
     ON(file_ref_register) std::string p = get_text(me, c.path, c.path_length); std::lock_guard g(file_refs_lock); file_refs[{c.device, c.inode}] = p; END
     ON(file_ref_path)
         std::string p; { std::lock_guard g(file_refs_lock); auto i = file_refs.find({c.device, c.inode}); if (i == file_refs.end()) code = -E_NOENT; else p = i->second; }
@@ -460,6 +473,10 @@ void mach_serve(Slot &s, const std::vector<FileP> &files, std::vector<FileP> &re
         if (h->number == rpc_mach_msg_overwrite::N) { if (m->send_size) get(*k->p, m->msg, w); trace("%5d mach_msg option %x send %u receive %u from %x timeout %u: bits %x to %x reply %x id %d\n", k->id, m->option, m->send_size, m->rcv_size, m->rcv_name, m->timeout, w[0], w[2], w[3], w[5]); }
         else trace("%5d rpc %s ...\n", k->id, rpc_name(h->number));
     }
+    if (k->p->late && h->number == rpc_mach_msg_overwrite::N) {              // what dyld asks about itself needs no service; the way to them all is one of the task's or the machine's ports
+        auto *m = (const rpc_mach_msg_overwrite::Call *)msg; u32 w[6] = {}; if (m->send_size) get(*k->p, m->msg, w);
+        bool about_itself = m->option == 3 && (w[5] == 200 || w[5] == 206 || w[5] == 3418); if (!about_itself) wait_for_system(*k->p);       // host_info, host_get_clock_service, semaphore_create
+    }
     alignas(16) u8 reply[256] = {}; size_t size = 0; bool trap = false;
     auto *rh = (RpcReplyHeader *)reply;
     dtape_thread_entering(k->d);
@@ -472,6 +489,6 @@ void mach_serve(Slot &s, const std::vector<FileP> &files, std::vector<FileP> &re
     rh->number = h->number; rh->code = code;
     memcpy(s.out, reply, sizeof reply); s.out_size = (u32)size;
     // A fileport and registered memory keep their descriptor, every other request is done with it.
-    if (h->number != rpc_fileport_makeport::N && h->number != rpc_register_shared_memory::N) for (int f : fds) fd_close(f);
+    if (h->number != rpc_fileport_makeport::N && h->number != rpc_register_shared_memory::N && h->number != rpc_iosurface_create_port::N) for (int f : fds) fd_close(f);
     if (trace_level) trace("%5d rpc %s = %x, %x\n", k->id, rpc_name(h->number), code, *(u32 *)(rh + 1));
 }

@@ -44,9 +44,24 @@ static void say(NSString *f, ...) { va_list a; va_start(a, f); NSString *s = [[[
         NSBox *b = [[[NSBox alloc] initWithFrame: NSMakeRect(50, 50, 100, 100)] autorelease]; [b setBoxType: NSBoxCustom]; [b setCornerRadius: 50]; [b setFillColor: [NSColor systemRedColor]]; [[c contentView] addSubview: b]; [c orderFront: nil]; say(@"clear");
     }
     if ([s isEqualToString: @"layer"]) { NSView *l = [[[NSView alloc] initWithFrame: NSMakeRect(420, 100, 50, 50)] autorelease]; [l setWantsLayer: YES]; [[l layer] setBackgroundColor: [[NSColor systemGreenColor] CGColor]]; [v addSubview: l]; say(@"layer"); }
+    if ([s isEqualToString: @"board"]) [NSTimer scheduledTimerWithTimeInterval: .1 target: self selector: @selector(board:) userInfo: nil repeats: YES];      // tests/clipboard.py
     if ([s isEqualToString: @"clip"]) {                 // the clipboard, there and back
         NSPasteboard *p = [NSPasteboard generalPasteboard]; say(@"had '%@'", [p stringForType: NSPasteboardTypeString]); [p clearContents]; [p setString: @"from the Mac: é\nline 2" forType: NSPasteboardTypeString]; say(@"copied"); [NSTimer scheduledTimerWithTimeInterval: .2 target: self selector: @selector(poll:) userInfo: nil repeats: YES];
     }
+}
+- (void) board: (id) t {                                // says what another program copied; "give ..." asks for something back
+    static NSInteger last; NSPasteboard *p = [NSPasteboard generalPasteboard]; if ([p changeCount] == last) return; last = [p changeCount];
+    NSString *s = [p stringForType: NSPasteboardTypeString], *h = [p stringForType: NSPasteboardTypeHTML]; NSBitmapImageRep *i = [NSBitmapImageRep imageRepWithData: [p dataForType: NSPasteboardTypePNG]]; NSColor *c = [[i colorAtX: 1 y: 0] colorUsingColorSpaceName: NSCalibratedRGBColorSpace];
+    say(@"board text '%@' html '%@' picture %dx%d %.0f %.0f %.0f", [s stringByReplacingOccurrencesOfString: @"\n" withString: @"|"], h, (int) [i pixelsWide], (int) [i pixelsHigh], [c redComponent] * 255, [c greenComponent] * 255, [c blueComponent] * 255);
+    if (![s hasPrefix: @"give "]) return; [p clearContents];
+    if ([s hasSuffix: @"text"]) [p setString: @"Mac é 漢 😀\nline 2" forType: NSPasteboardTypeString];
+    if ([s hasSuffix: @"html"]) { [p setString: @"bold é" forType: NSPasteboardTypeString]; [p setString: @"<b>bold</b> é" forType: NSPasteboardTypeHTML]; }
+    if ([s hasSuffix: @"link"]) { [p setString: @"https://example.com/?a=1&b=2" forType: @"public.url"]; [p setString: @"A <page>" forType: @"public.url-name"]; }
+    if ([s hasSuffix: @"picture"]) {                    // 3 by 2, blue, the second pixel red, the last one half clear
+        NSBitmapImageRep *r = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes: NULL pixelsWide: 3 pixelsHigh: 2 bitsPerSample: 8 samplesPerPixel: 4 hasAlpha: YES isPlanar: NO colorSpaceName: NSDeviceRGBColorSpace bytesPerRow: 12 bitsPerPixel: 32] autorelease];
+        for (int n = 0; n < 6; n++) memcpy([r bitmapData] + n * 4, n == 1 ? "\xff\0\0\xff" : n == 5 ? "\0\0\x80\x80" : "\0\0\xff\xff", 4); [p setData: [r TIFFRepresentation] forType: NSPasteboardTypeTIFF];
+    }
+    last = [p changeCount];
 }
 - (void) poll: (id) t { static NSInteger last; NSPasteboard *p = [NSPasteboard generalPasteboard]; if ([p changeCount] != last) { last = [p changeCount]; say(@"has '%@'", [[p stringForType: NSPasteboardTypeString] stringByReplacingOccurrencesOfString: @"\n" withString: @"|"]); } }
 - (void) fact: (NSString *) s { say(@"%@ frame %@ scale %.2f", s, NSStringFromRect([_w frame]), [_w backingScaleFactor]); }
@@ -59,7 +74,7 @@ static void say(NSString *f, ...) { va_list a; va_start(a, f); NSString *s = [[[
     _label = [[[NSTextField alloc] initWithFrame: NSMakeRect(124, 18, 100, 20)] autorelease]; [_label setEditable: NO]; [_label setBordered: NO]; [_label setDrawsBackground: NO]; [_label setStringValue: @"not pushed"]; [v addSubview: _label];
     _field = [[[NSTextField alloc] initWithFrame: NSMakeRect(240, 18, 220, 24)] autorelease]; [_field setAutoresizingMask: NSViewWidthSizable]; [_field setStringValue: @"text"]; [v addSubview: _field];
     [_w makeFirstResponder: c]; [_w makeKeyAndOrderFront: nil]; [NSApp activateIgnoringOtherApps: YES]; [self fact: @"ready"];
-    NSArray *a = [[NSProcessInfo processInfo] arguments]; if ([a count] > 1) [self scene: a[1]];
+    NSArray *a = [[NSProcessInfo processInfo] arguments]; if ([a count] > 1) { [self scene: a[1]]; say(@"scene"); }
 }
 - (void) windowDidResize: (NSNotification *) n { [self fact: @"resize"]; }
 - (void) windowDidMove: (NSNotification *) n { [self fact: @"moved"]; }

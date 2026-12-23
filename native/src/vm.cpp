@@ -5,8 +5,9 @@
 #include "host.h"
 #pragma comment(lib, "onecore.lib")
 
-struct Region { u64 end; int prot; int flags; HANDLE section; u64 off; bool lazy; std::string name; u64 file_id; };
-struct Block { u64 end; bool view; };                   // a Windows allocation; what is between them is a gap
+struct Region { u64 end; int prot; int flags; std::shared_ptr<void> section; u64 off; bool lazy; std::string name; u64 file_id; bool copies = false; };   // copies: a private view, whose pages are copied when written
+enum { PRIVATE, VIEW, COPIES };
+struct Block { u64 end; int view; };                    // a Windows allocation; what is between them is a gap
 static std::map<u64, Region> regions;                   // what the Mac side has mapped
 static std::map<u64, Block> blocks;                     // how it is backed
 static Lock lock_;
@@ -17,7 +18,7 @@ static struct Arena { u64 lo, hi; } arenas[] = {
     {0x1'0000'0000, 0x2'0000'0000},                     // where programs ask to be; empty if Windows put a stack there
 };
 static u64 next_addr = arenas[0].lo;
-constexpr u64 LAZY = 64u << 20;                         // larger mappings are committed when touched
+constexpr u64 LAZY = 64u << 20;                         // larger mappings are committed when touched. Not smaller ones: a stack must be there before its first use, or Windows cannot even report the fault
 
 static bool in_arena(u64 lo, u64 hi) { for (auto &a : arenas) if (a.lo < a.hi && lo >= a.lo && hi <= a.hi && lo <= hi) return true; return false; }
 
@@ -30,9 +31,9 @@ void vm_init() {
         }
 }
 
-static DWORD win_prot(int p) {
-    if (p & P_EXEC) return p & P_WRITE ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
-    if (p & P_WRITE) return PAGE_READWRITE;
+static DWORD win_prot(int p, bool copies = false) {
+    if (p & P_EXEC) return p & P_WRITE ? copies ? PAGE_EXECUTE_WRITECOPY : PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
+    if (p & P_WRITE) return copies ? PAGE_WRITECOPY : PAGE_READWRITE;
     return p & P_READ ? PAGE_READONLY : PAGE_NOACCESS;
 }
 
@@ -50,20 +51,29 @@ template <class T> static void split(std::map<u64, T> &m, u64 at) {
 
 extern "C" __declspec(dllimport) LONG __stdcall NtQuerySection(HANDLE, int, void *, SIZE_T, SIZE_T *);
 #pragma comment(lib, "ntdll.lib")
-static void put_view(u64 lo, u64 hi, HANDLE section, u64 off, int prot);
+static void put_view(u64 lo, u64 hi, HANDLE section, u64 off, int prot, bool copies = false);
+static bool make_private(u64 lo, u64 hi);
+static bool commit(u64 lo, u64 hi, int prot);
 
 // Removes the shared views that touch [lo, hi); the parts outside are mapped again.
 static void drop_views(u64 lo, u64 hi) {
     for (auto it = blocks.lower_bound(lo) == blocks.begin() ? blocks.begin() : std::prev(blocks.lower_bound(lo)); it != blocks.end() && it->first < hi;) {
         u64 a = it->first, b = it->second.end;
         if (!it->second.view || b <= lo) { ++it; continue; }
+        bool copies = it->second.view == COPIES; std::pair<u64, u64> parts[] = {{a, std::min(b, lo)}, {std::max(a, hi), b}}; std::vector<u8> kept[2]; DWORD old;
+        if (copies) for (int i = 0; i < 2; i++) if (auto [x, y] = parts[i]; x < y) { VirtualProtect((void *)x, y - x, PAGE_EXECUTE_READ, &old); kept[i].assign((u8 *)x, (u8 *)y); }
         UnmapViewOfFile2(GetCurrentProcess(), (void *)a, MEM_PRESERVE_PLACEHOLDER);
         it = blocks.erase(it);
-        for (auto part : {std::pair{a, std::min(b, lo)}, std::pair{std::max(a, hi), b}}) {
+        for (auto &part : parts) {
             if (part.first >= part.second) continue;
             split(regions, part.first); split(regions, part.second);
+            if (copies) {                               // pages may have been written: what stays becomes private memory
+                make_private(part.first, part.second); commit(part.first, part.second, P_READ | P_WRITE); auto &k = kept[&part - parts]; memcpy((void *)part.first, k.data(), k.size());
+                for (auto r = regions.lower_bound(part.first); r != regions.end() && r->first < part.second; ++r) { r->second.section = nullptr; r->second.copies = false; commit(r->first, r->second.end, r->second.prot); }
+                continue;
+            }
             auto r = regions.find(part.first);
-            if (r != regions.end() && r->second.section) put_view(part.first, part.second, r->second.section, r->second.off, r->second.prot);
+            if (r != regions.end() && r->second.section) put_view(part.first, part.second, r->second.section.get(), r->second.off, r->second.prot);
         }
         it = blocks.lower_bound(b);
     }
@@ -81,7 +91,7 @@ static bool make_private(u64 lo, u64 hi) {
             trace("vm: reserve %llx-%llx failed: %lu\n", at, end, GetLastError());
             return false;
         }
-        blocks[at] = {end, false};
+        blocks[at] = {end, PRIVATE};
         at = end;
     }
     return true;
@@ -105,17 +115,18 @@ static void make_gap(u64 lo, u64 hi) {
     VirtualFree((void *)lo, hi - lo, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS);
 }
 
-static void put_view(u64 lo, u64 hi, HANDLE section, u64 off, int prot) {
+static void put_view(u64 lo, u64 hi, HANDLE section, u64 off, int prot, bool copies) {
     make_gap(lo, hi);
     void *v = nullptr;
     // The size must end where the file does, not at the end of its last page (Windows fills that page with zeros).
     struct { void *base; ULONG attributes; LARGE_INTEGER size; } info = {}; NtQuerySection(section, 0, &info, sizeof info, nullptr);
     u64 size = std::min<u64>(hi - lo, info.size.QuadPart - off);
-    for (DWORD p : {PAGE_EXECUTE_READWRITE, PAGE_READWRITE, PAGE_READONLY})        // the most the section allows
+    if (copies) v = MapViewOfFile3(section, GetCurrentProcess(), (void *)lo, off, size, MEM_REPLACE_PLACEHOLDER, PAGE_EXECUTE_WRITECOPY, 0, 0);
+    else for (DWORD p : {PAGE_EXECUTE_READWRITE, PAGE_READWRITE, PAGE_READONLY})   // the most the section allows
         if ((v = MapViewOfFile3(section, GetCurrentProcess(), (void *)lo, off, size, MEM_REPLACE_PLACEHOLDER, p, 0, 0))) break;
     if (!v) { trace("vm: view %llx-%llx failed: %lu\n", lo, hi, GetLastError()); return; }
-    DWORD old; VirtualProtect(v, hi - lo, win_prot(prot), &old);
-    blocks[lo] = {hi, true};
+    DWORD old; VirtualProtect(v, hi - lo, win_prot(prot, copies), &old);
+    blocks[lo] = {hi, copies ? COPIES : VIEW};
 }
 
 // Calls fn(lo, hi, is_view) for each Windows allocation in the range (Windows cannot cross them in one call).
@@ -128,9 +139,9 @@ template <class F> static void each_block(u64 lo, u64 hi, F fn) {
 
 static bool commit(u64 lo, u64 hi, int prot) {
     bool ok = true;
-    each_block(lo, hi, [&](u64 a, u64 b, bool view) {
+    each_block(lo, hi, [&](u64 a, u64 b, int view) {
         DWORD old;
-        if (view) ok &= !!VirtualProtect((void *)a, b - a, win_prot(prot), &old);
+        if (view) ok &= !!VirtualProtect((void *)a, b - a, win_prot(prot, view == COPIES), &old);
         else ok &= !!VirtualAlloc((void *)a, b - a, MEM_COMMIT, win_prot(prot));     // also changes committed pages' protection
     });
     if (!ok) trace("vm: commit %llx-%llx failed: %lu\n", lo, hi, GetLastError());
@@ -153,12 +164,52 @@ static u64 find_free(u64 len) {
     return 0;
 }
 
+// Who took memory away last, for the report when something still reads it.
+static VmGone gone[512]; static u32 gone_next;
+static void remember(u64 lo, u64 hi) {
+    VmGone &g = gone[gone_next++ % 512]; g = {lo, hi, GetTickCount64(), GetCurrentThreadId()}; Thread *t = self(); if (!t) return;
+    u64 at[2], fp = t->rbp; SIZE_T n; for (int i = 0; i < 10 && fp && ReadProcessMemory(GetCurrentProcess(), (void *)fp, at, 16, &n) && at[0] > fp; i++) { g.from[i] = at[1]; fp = at[0]; }      // not read directly: a fault would wait for the lock held here
+}
+bool vm_gone(u64 addr, VmGone &out) { for (u32 i = 1; i <= 512 && i <= gone_next; i++) if (auto &g = gone[(gone_next - i) % 512]; addr >= g.lo && addr < g.hi) { out = g; return true; } return false; }
+
 static void unmap(u64 lo, u64 hi) {
+    if (!is_free(lo, hi)) remember(lo, hi);
     drop_views(lo, hi);
     split(regions, lo); split(regions, hi);
     each_block(lo, hi, [](u64 a, u64 b, bool) { VirtualFree((void *)a, b - a, MEM_DECOMMIT); });
     regions.erase(regions.lower_bound(lo), regions.lower_bound(hi));
 }
+
+// What programs map of a file without writing to it - the code of libraries, their tables - is the same in every process, also
+// after patch_code(). The first process makes the copy, in memory with a name; the others map that, and pages they write become
+// their own. A copy ends when no process has it any more. Its last page says whether it is ready.
+constexpr u64 SHARE = 64 << 10;
+static HANDLE shared_copy(File &file, u64 off, u64 len, int prot) {
+    if (file.kind != File::Disk || file.path.ends_with("/libsystem_kernel.dylib")) return nullptr;
+    static bool never = GetEnvironmentVariableA("CIDER_OWN_COPIES", 0, 0) > 0; if (never) return nullptr;
+    static u32 build = [] { u8 *b = (u8 *)GetModuleHandleW(0); return ((IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew))->FileHeader.TimeDateStamp; }();
+    BY_HANDLE_FILE_INFORMATION i; if (!GetFileInformationByHandle(file.h, &i)) return nullptr;
+    u64 size = (u64)i.nFileSizeHigh << 32 | i.nFileSizeLow; if (off >= size) return nullptr;
+    wchar_t name[200]; swprintf(name, 200, L"Local\\cider-copy-%x-%x-%x%08x-%x%08x-%llx-%llx-%llx-%d", build, i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow, i.ftLastWriteTime.dwHighDateTime, i.ftLastWriteTime.dwLowDateTime, size, off, len, prot & P_EXEC ? 1 : 0);
+    enum : u32 { EMPTY, READY, NOT_THE_SAME };
+    HANDLE s = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_EXECUTE_READWRITE, (DWORD)((len + PAGE) >> 32), (DWORD)(len + PAGE), name); if (!s) return nullptr;
+    volatile u32 *state = (volatile u32 *)MapViewOfFile(s, FILE_MAP_WRITE, 0, 0, 0); if (!state) { CloseHandle(s); return nullptr; }
+    u8 *p = (u8 *)state; state = (volatile u32 *)(p + len);
+    if (*state == EMPTY) {
+        wcscat_s(name, L"-making"); HANDLE making = CreateMutexW(0, FALSE, name); if (making) WaitForSingleObject(making, INFINITE);     // also goes on when its maker has died
+        if (*state == EMPTY) {
+            u64 done = 0, want = std::min(len, size - off); bool same = making != nullptr;
+            while (same && done < want) { i64 n = file_read(file, p + done, std::min<u64>(want - done, 64u << 20), off + done); if (n <= 0) same = false; else done += n; }
+            if (same && prot & P_EXEC) same = !patch_calls(p, len) && (patch_code(p, len, false, file.path.ends_with("/libsystem_c.dylib")), true);      // a jump to host_entry goes to this process's own place
+            MemoryBarrier(); *state = same ? READY : NOT_THE_SAME;
+        }
+        if (making) { ReleaseMutex(making); CloseHandle(making); }
+    }
+    bool ready = *state == READY; UnmapViewOfFile(p); if (!ready) { CloseHandle(s); return nullptr; }
+    return s;
+}
+void (*vm_copy_seen)(const File &, u64, u64, int);
+HANDLE vm_copy_ahead(File &f, u64 off, u64 len, int prot) { return shared_copy(f, off, len, prot); }
 
 i64 vm_mmap(u64 addr, u64 len, int prot, int flags, FileP file, u64 off) {
     if (!len || (off & (PAGE - 1))) return -E_INVAL;
@@ -175,6 +226,7 @@ i64 vm_mmap(u64 addr, u64 len, int prot, int flags, FileP file, u64 off) {
         if (!map_len) { CloseHandle(section); return -E_INVAL; }
     } else if (file && file->kind != File::Disk && file->kind != File::Mem) return -E_ACCES;
 
+    std::shared_ptr<void> own(section, [](HANDLE h) { if (h) CloseHandle(h); });      // open as long as a part of the region is
     std::unique_ptr<Guard> g(new Guard);
     if (flags & (M_FIXED | M_NOREPLACE)) {
         if ((addr & (PAGE - 1)) || !in_arena(addr, addr + map_len)) return addr & (PAGE - 1) ? -E_INVAL : -E_NOMEM;
@@ -186,11 +238,16 @@ i64 vm_mmap(u64 addr, u64 len, int prot, int flags, FileP file, u64 off) {
         if (!addr) return -E_NOMEM;
     }
     u64 end = addr + map_len;
-    Region r = {end, prot, flags, section, off, false, file ? file->path : "", section && file->kind == File::Mem ? file->id : 0};
+    static std::atomic<u32> files_mapped; Region r = {end, prot, flags, own, off, false, file ? file->path : "", !section ? 0 : file->kind == File::Mem ? file->id : (u64)my_pid << 32 | 0x40000000 | ++files_mapped};   // the number under which other processes get it
     if (section) {
         regions[addr] = r;
         put_view(addr, end, section, off, prot);
         return blocks.count(addr) ? (i64)addr : -E_NOMEM;
+    }
+    if (HANDLE same = file && !(prot & P_WRITE) && map_len >= SHARE ? shared_copy(*file, off, map_len, prot) : nullptr) {
+        if (vm_copy_seen) vm_copy_seen(*file, off, map_len, prot); r.section.reset(same, CloseHandle); r.off = 0; r.copies = true; regions[addr] = r; put_view(addr, end, same, 0, prot, true);
+        if (blocks.count(addr)) return addr;
+        r.section = nullptr; r.off = off; r.copies = false;
     }
     if (!make_private(addr, end)) return -E_NOMEM;
     r.lazy = !file && map_len >= LAZY;
@@ -237,7 +294,7 @@ i64 vm_mprotect(u64 addr, u64 len, int prot) {
         if (it->first != at) return -E_NOMEM;
         Region &r = it->second;
         // Code that was written and now becomes executable needs the same rewriting as loaded code.
-        if ((prot & P_EXEC) && !(r.prot & P_EXEC) && !(prot & P_WRITE) && !r.section && !r.lazy && r.prot) {
+        if ((prot & P_EXEC) && !(r.prot & P_EXEC) && !(prot & P_WRITE) && (!r.section || r.copies) && !r.lazy && r.prot) {
             commit(it->first, r.end, P_READ | P_WRITE);
             patch_code((u8 *)it->first, r.end - it->first, false);
         }
@@ -269,7 +326,7 @@ bool vm_fault(u64 addr, int access) {
     if (it == regions.begin() || (--it)->second.end <= addr || !(it->second.prot & access)) return false;
     MEMORY_BASIC_INFORMATION m; VirtualQuery((void *)addr, &m, sizeof m);
     // Already as it should be: another thread was changing or committing this memory at the same moment. Try again.
-    if (m.State == MEM_COMMIT) return m.Protect == win_prot(it->second.prot) || commit(page_down(addr), page_down(addr) + PAGE, it->second.prot);
+    if (m.State == MEM_COMMIT) return m.Protect == win_prot(it->second.prot, it->second.copies) || commit(page_down(addr), page_down(addr) + PAGE, it->second.prot);
     if (!it->second.lazy) return false;
     // Commit the uncommitted part of the surrounding 256 KiB.
     u64 lo = std::max(it->first, addr & ~0x3ffffull), hi = std::min(it->second.end, (addr & ~0x3ffffull) + 0x40000);
@@ -291,12 +348,13 @@ bool vm_query(u64 addr, RegionInfo &out) {
     auto it = regions.upper_bound(addr);
     if (it != regions.begin() && std::prev(it)->second.end > addr) --it;
     if (it == regions.end()) return false;
-    out = {it->first, it->second.end, it->second.prot, it->second.section != nullptr, it->second.name, it->second.off, it->second.file_id};
+    out = {it->first, it->second.end, it->second.prot, it->second.section && !it->second.copies, it->second.name, it->second.off, it->second.file_id};
     return true;
 }
 
 HANDLE vm_find_object(u64 id, u64 &size) {
-    Guard g; for (auto &r : regions) if (r.second.section && r.second.file_id == id) { struct { void *base; ULONG attributes; LARGE_INTEGER size; } i = {}; NtQuerySection(r.second.section, 0, &i, sizeof i, nullptr); size = i.size.QuadPart; return r.second.section; }
+    static std::shared_ptr<void> kept;                  // until the next question, so that the server can copy the handle even if the memory is unmapped now
+    Guard g; if (id) for (auto &r : regions) if (r.second.section && r.second.file_id == id) { struct { void *base; ULONG attributes; LARGE_INTEGER size; } i = {}; NtQuerySection(r.second.section.get(), 0, &i, sizeof i, nullptr); size = i.size.QuadPart; kept = r.second.section; return kept.get(); }
     return nullptr;
 }
 

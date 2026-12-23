@@ -64,7 +64,7 @@ static i64 receive(File &f, void *buf, u64 n, int flags, Address *from, bool *cu
     n = std::min<u64>(n, 1 << 30); u64 all = 0;
     for (;;) {
         i64 r = until_ready(f, IN_, flags, f.receive_timeout, [&]() -> i64 {
-            Address a; int k = recvfrom((SOCKET)f.h, (char *)buf + all, (int)(n - all), flags & PEEK_ ? MSG_PEEK : 0, (sockaddr *)&a.a, &a.n);
+            Address a; vm_touch(buf, n); int k = recvfrom((SOCKET)f.h, (char *)buf + all, (int)(n - all), flags & PEEK_ ? MSG_PEEK : 0, (sockaddr *)&a.a, &a.n);
             if (k < 0 && WSAGetLastError() == WSAEMSGSIZE) { k = (int)n; if (cut) *cut = true; }
             if (k < 0) { i64 e = error(); if (e == -104) { IoLock g; f.error = 0; f.ended = true; } return e == -107 && f.type != 1 ? -E_AGAIN : e; }
             if (from) { if (f.type == 1) a.n = 0; *from = a; }
@@ -77,7 +77,7 @@ static i64 receive(File &f, void *buf, u64 n, int flags, Address *from, bool *cu
 static i64 transmit(File &f, const void *buf, u64 n, int flags, const Address *to) {
     u64 all = 0;
     do {
-        i64 r = until_ready(f, OUT_, flags, f.send_timeout, [&]() -> i64 { int k = sendto((SOCKET)f.h, (const char *)buf + all, (int)std::min<u64>(n - all, 1 << 30), 0, to ? (sockaddr *)&to->a : 0, to ? to->n : 0); return k < 0 ? error() : k; });
+        i64 r = until_ready(f, OUT_, flags, f.send_timeout, [&]() -> i64 { vm_touch(buf, n); int k = sendto((SOCKET)f.h, (const char *)buf + all, (int)std::min<u64>(n - all, 1 << 30), 0, to ? (sockaddr *)&to->a : 0, to ? to->n : 0); return k < 0 ? error() : k; });
         if (r == -103 || r == -104 && f.ended) r = -E_PIPE;
         if (r < 0) { if (r == -E_PIPE && !(flags & NOSIGNAL_)) signal_send(self(), 13); return all ? all : r; }
         all += r;

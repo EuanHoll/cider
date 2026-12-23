@@ -78,12 +78,35 @@ static NSView *panelView(id self, SEL s) {
 #define APP CFSTR("com.apple.SafariTechnologyPreview")
 #define FOLDER CFSTR("SOWDownloadFolder")
 static id broker(id self, SEL s) { static id b; if (!b) b = [[objc_getClass("SafariSandboxBroker") alloc] initWithPID:getpid() auditToken:(audit_token_t){ .val = { [5] = getpid() } }]; return b; }
+// Its answers come on a queue of its own. From another process they reach a view controller on the main thread, and WebKit insists on that.
+extern const char *_Block_signature(void *);
+static id onMain(id block) {
+    NSMethodSignature *g = block ? [NSMethodSignature signatureWithObjCTypes:_Block_signature(block)] : nil; if (!g || g.numberOfArguments > 5) return block;
+    for (NSUInteger i = 1; i < g.numberOfArguments; i++) if (*[g getArgumentTypeAtIndex:i] != '@') { NSLog(@"[remoteviews] an answer of type %s stays on its thread", _Block_signature(block)); return block; }
+    NSUInteger n = g.numberOfArguments - 1; block = [[block copy] autorelease];
+    return [[^(id a, id b, id c, id d) {
+        id v[4] = {n > 0 ? a : nil, n > 1 ? b : nil, n > 2 ? c : nil, n > 3 ? d : nil}; NSMutableArray *keep = [NSMutableArray array]; for (int i = 0; i < 4; i++) if (v[i]) [keep addObject:v[i]];
+        id w = v[0], x = v[1], y = v[2], z = v[3]; [keep retain]; void (^say)(id, id, id, id) = [block retain]; dispatch_async(dispatch_get_main_queue(), ^{ say(w, x, y, z); [keep release]; [say release]; });
+    } copy] autorelease];
+}
+static void (*old_bundle)(id, SEL, NSString *, NSURL *, NSArray *, BOOL, id), (*old_unpack)(id, SEL, NSURL *, NSUInteger, id);
+static void bundle(id self, SEL s, NSString *name, NSURL *in, NSArray *tags, BOOL over, id done) { old_bundle(self, s, name, in, tags, over, onMain(done)); }
+static void unpack(id self, SEL s, NSURL *u, NSUInteger type, id done) { old_unpack(self, s, u, type, onMain(done)); }
 static NSURL *folder(id self, SEL s) {
     CFPreferencesAppSynchronize(APP); NSArray *f = [(id)CFPreferencesCopyAppValue(FOLDER, APP) autorelease];
     return f.count == 2 ? [NSURL fileURLWithPath:f[1] isDirectory:YES] : [self _defaultDownloadLocationURL];
 }
 static void chooseFolder(id self, SEL s, NSURL *folder) {
     CFPreferencesSetAppValue(FOLDER, (CFTypeRef)(folder ? @[@([NSDate timeIntervalSinceReferenceDate]), folder.path] : nil), APP); CFPreferencesAppSynchronize(APP);
+}
+// Safari asks its broker for that folder before it shows the first menu of a page, which waited most of a second until that program had started. Unless the user
+// has chosen another one it is known here.
+typedef void (^Where)(NSURL *, BOOL, BOOL);
+static void (*old_where)(id, SEL, Where);
+static void where(id self, SEL s, Where done) {
+    CFPreferencesAppSynchronize(APP); NSArray *own = [(id)CFPreferencesCopyAppValue(FOLDER, APP) autorelease]; NSString *usual = NSSearchPathForDirectoriesInDomains(NSDownloadsDirectory, NSUserDomainMask, YES).firstObject; BOOL dir = NO;
+    if (own || !usual || !done || strcmp(_Block_signature(done) ?: "", "v24@?0@\"NSURL\"8c16c20") || ![[NSFileManager defaultManager] fileExistsAtPath:usual isDirectory:&dir] || !dir) return old_where(self, s, done);
+    NSURL *u = [NSURL fileURLWithPath:usual isDirectory:YES]; dispatch_async(dispatch_get_main_queue(), ^{ done(u, NO, NO); });
 }
 static BOOL alwaysAsks(id self, SEL s) { CFStringRef real = CFSTR("com.apple.SafariTechnologyPreview.SandboxBroker"); CFPreferencesAppSynchronize(real); return CFPreferencesGetAppBooleanValue(CFSTR("AlwaysPromptForDownloadFolder"), real, NULL); }
 
@@ -106,8 +129,11 @@ __attribute__((constructor)) static void install(void) {
     } else dispatch_async(dispatch_get_main_queue(), ^{  // in Safari its classes come later
         Method m = class_getInstanceMethod(objc_getClass("DownloadLocationServiceViewController"), sel_registerName("_sharedSandboxBroker")); if (m) method_setImplementation(m, (IMP)broker);
         if ((m = class_getInstanceMethod(objc_getClass("SafariSandboxBroker"), @selector(setDownloadLocationURL:)))) method_setImplementation(m, (IMP)chooseFolder);
+        if ((m = class_getInstanceMethod(objc_getClass("SafariSandboxBroker"), sel_registerName("createDownloadBundleWithSuggestedFilename:inFolderAtURL:tagNames:allowsOverwrite:completionHandler:")))) old_bundle = (void *)method_setImplementation(m, (IMP)bundle);
+        if ((m = class_getInstanceMethod(objc_getClass("SafariSandboxBroker"), sel_registerName("extractDownloadedArchiveWithURL:ofType:completionHandler:")))) old_unpack = (void *)method_setImplementation(m, (IMP)unpack);
         if ((m = class_getInstanceMethod(objc_getClass("SafariSandboxBroker"), sel_registerName("downloadLocationURL")))) method_setImplementation(m, (IMP)folder);
         if ((m = class_getInstanceMethod(objc_getClass("SafariSandboxBroker"), sel_registerName("alwaysPromptForDownloadFolder")))) method_setImplementation(m, (IMP)alwaysAsks);
+        if ((m = class_getInstanceMethod(objc_getClass("DownloadsManager"), sel_registerName("getDownloadLocationURLWithCompletionHandler:")))) old_where = (void *)method_setImplementation(m, (IMP)where);
     });
     Class c = objc_getClass("NSRemoteViewController"); if (!c) return;
     class_addMethod(object_getClass(c), sel_registerName("requestViewController:connectionHandler:"), (IMP)request, "v@:@@?");

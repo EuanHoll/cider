@@ -5,10 +5,9 @@
 #include <string.h>
 
 static const void *(*lookUp)(const char *);
-void SOWHidePlaylists(void);
 void SOWMediaOpened(const char *path) {
     if (!path || !(strstr(path, "/AVFoundation") || strstr(path, "/CoreMedia") || strstr(path, "/VideoToolbox"))) return;
-    static dispatch_once_t once; dispatch_once(&once, ^{ SOWHidePlaylists();
+    static dispatch_once_t once; dispatch_once(&once, ^{ 
         void *l = dlopen("/usr/local/lib/libsafari_media.dylib", RTLD_NOW); if (l) lookUp = dlsym(l, "SOWMediaSymbol"); else fprintf(stderr, "[media] %s\n", dlerror());
     });
 }

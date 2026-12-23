@@ -66,7 +66,12 @@ static void start(NSURLSessionTask *self, SEL s, NSURLRequest *r) {
     old_start(self, s, r);
 }
 
+// With a protocol class registered Darling says that nothing else can be loaded, not even https; Safari then leaves out "Open Link in New Tab".
+static BOOL (*old_canHandle)(id, SEL, NSURLRequest *);
+static BOOL canHandle(id self, SEL s, NSURLRequest *r) { return [@[@"http", @"https", @"file", @"data", @"blob"] containsObject:r.URL.scheme.lowercaseString ?: @""] || old_canHandle(self, s, r); }
+
 __attribute__((constructor)) static void install(void) {
+    old_canHandle = (void *)method_setImplementation(class_getClassMethod([NSURLConnection class], @selector(canHandleRequest:)), (IMP)canHandle);
     REPLACE("__NSCFURLSessionDataTask", "_startTransferWithRequest:", start);
     REPLACE("__NSCFURLSessionDataTask", "_applyDisposition:", disposition);
 }

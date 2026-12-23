@@ -74,7 +74,10 @@ static void stackObserve(NSStackView *self, SEL s, NSString *key, id view, id ch
 // Darling fills a box's frame with the border colour as if it were opaque, and with square corners.
 static void (*old_boxDraw)(NSBox *, SEL, NSRect);
 static void boxDraw(NSBox *self, SEL s, NSRect r) {
-    if (self.boxType == NSBoxPrimary && self.borderType == NSNoBorder && self.titlePosition == NSNoTitle) return;
+    if ((self.boxType == NSBoxPrimary || self.boxType == NSBoxOldStyle) && self.borderType == NSNoBorder && self.titlePosition == NSNoTitle) return;
+    if (self.boxType == NSBoxSeparator && !self.isTransparent) {
+        NSRect b = self.bounds; [[NSColor separatorColor] setFill]; NSRectFillUsingOperation(NSWidth(b) >= NSHeight(b) ? NSMakeRect(NSMinX(b), floor(NSMidY(b)), NSWidth(b), 1) : NSMakeRect(floor(NSMidX(b)), NSMinY(b), 1, NSHeight(b)), NSCompositingOperationSourceOver); return;
+    }
     if (self.boxType != NSBoxCustom || self.isTransparent) return old_boxDraw(self, s, r);
     CGFloat round = self.cornerRadius, w = self.borderType == NSNoBorder ? 0 : self.borderWidth;
     [self.fillColor set]; [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:round yRadius:round] fill]; if (w <= 0) return;
@@ -89,6 +92,10 @@ static void boxSize(NSBox *self, SEL s, NSSize size) {
     for (NSView *in in v.subviews) if (!in.translatesAutoresizingMaskIntoConstraints) v.autoresizesSubviews = NO;
     [v setFrameSize:NSMakeSize(MAX(size.width - 2 * o.x, 0), MAX(size.height - 2 * o.y, 0))]; v.autoresizesSubviews = free;
 }
+// A line between things is one point thick; without a size of its own it filled the whole of Safari's sign-in dialog.
+static NSSize boxNatural(NSBox *self, SEL s) { if (self.boxType != NSBoxSeparator) return NSMakeSize(NSViewNoIntrinsicMetric, NSViewNoIntrinsicMetric); return NSHeight(self.frame) > NSWidth(self.frame) && NSWidth(self.frame) > 0 ? NSMakeSize(1, NSViewNoIntrinsicMetric) : NSMakeSize(NSViewNoIntrinsicMetric, 1); }
+// A column made without a name could be no wider than nothing, so the suggestions of a page's <datalist> had no text.
+static id columnInit(NSTableColumn *self, SEL s) { return [self initWithIdentifier:@""]; }
 @implementation NSColor (Containers)
 + (NSColor *)containerBorderColor { return [NSColor colorWithCalibratedWhite:0 alpha:0.15]; }
 @end
@@ -98,6 +105,13 @@ static void (*old_tableSize)(NSTableView *, SEL, NSSize);
 static void tableSize(NSTableView *self, SEL s, NSSize old) {
     old_tableSize(self, s, old); CGFloat width = NSWidth(self.superview.bounds);
     if (width > old.width && [self _displayWidthOfColumns] < width - 0.5) { [self _autoresizeColumnsToFitClipView]; [self tile]; }
+}
+
+// A new header takes the place of the old one in the scroll view.
+static void (*old_header)(NSTableView *, SEL, NSTableHeaderView *);
+static void header(NSTableView *self, SEL s, NSTableHeaderView *h) {
+    NSClipView *c = (id)self.headerView.superview; old_header(self, s, h);
+    if (h && [c isKindOfClass:[NSClipView class]] && c.documentView != h) { c.documentView = h; [self tile]; }
 }
 
 // A table that found no rows while its nib was loading, before its owner had them, looks again until it is in a window.
@@ -139,14 +153,39 @@ static void fieldSize(NSTextField *self, SEL s, NSSize size) {
 static char hiddenRows;
 static NSIndexSet *hidden(NSTableView *t) { return objc_getAssociatedObject(t, &hiddenRows); }
 static BOOL (*old_hasHeights)(NSTableView *, SEL);
-static BOOL hasHeights(NSTableView *self, SEL s) { return hidden(self).count || old_hasHeights(self, s); }
+static BOOL hasHeights(NSTableView *self, SEL s) { return hidden(self).count || self.usesAutomaticRowHeights || old_hasHeights(self, s); }
+// Rows as high as their contents (the reading list). A row that was never made counts with what the delegate or the table says.
+static CGFloat contentHeight(NSTableView *t, NSInteger row) {
+    CGFloat h = 0; static BOOL busy; if (busy) return 0; busy = YES;
+    for (NSInteger c = 0; c < t.numberOfColumns; c++) {
+        NSView *v = [t viewAtColumn:c row:row makeIfNecessary:NO]; if (!v || !v.superview) continue; CGFloat w = [t.tableColumns[c] width];
+        NSLayoutConstraint *k = [v.widthAnchor constraintEqualToConstant:w]; k.priority = 999; k.active = YES; h = MAX(h, ceil(v.fittingSize.height)); k.active = NO;
+    }
+    busy = NO; return h;
+}
+static char waitingRows, rowSizes;
+static void measure(NSTableView *t, NSInteger row) {     // after the row is in place, for all new ones together
+    NSMutableIndexSet *all = objc_getAssociatedObject(t, &waitingRows); if (all) { [all addIndex:row]; return; }
+    all = [NSMutableIndexSet indexSetWithIndex:row]; objc_setAssociatedObject(t, &waitingRows, all, OBJC_ASSOCIATION_RETAIN); [t retain];
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+        NSMutableIndexSet *other = [NSMutableIndexSet indexSet]; objc_setAssociatedObject(t, &waitingRows, nil, OBJC_ASSOCIATION_RETAIN);
+        NSMutableDictionary *sizes = objc_getAssociatedObject(t, &rowSizes); if (!sizes) { sizes = [NSMutableDictionary dictionary]; objc_setAssociatedObject(t, &rowSizes, sizes, OBJC_ASSOCIATION_RETAIN); }
+        [all enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) { if (i < t.numberOfRows) { CGFloat h = contentHeight(t, i); if (h > 0) sizes[@(i)] = @(h); if (h > 0 && fabs(h - NSHeight([t rectOfRow:i]) + t.intercellSpacing.height) > 0.5) [other addIndex:i]; } }];
+        if (other.count) { [t noteHeightOfRowsWithIndexesChanged:other]; [t tile]; [t setNeedsDisplay:YES]; } [t release];
+    });
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+}
 static CGFloat (*old_rowHeight)(NSTableView *, SEL, NSInteger);
 static CGFloat rowHeight(NSTableView *self, SEL s, NSInteger row) {
     if ([hidden(self) containsIndex:row]) return -self.intercellSpacing.height;
+    if (self.usesAutomaticRowHeights) {
+        CGFloat h = 0; NSNumber *known = [objc_getAssociatedObject(self, &rowSizes) objectForKey:@(row)]; measure(self, row); /* other rows may have come before it */ if (known) h = known.doubleValue; if (h > 0) return h; id d = self.delegate;
+        return [d respondsToSelector:@selector(tableView:heightOfRow:)] ? [d tableView:self heightOfRow:row] : [self _effectiveRowHeight];
+    }
     return old_hasHeights(self, @selector(_delegateSuppliesRowHeights)) ? old_rowHeight(self, s, row) : [self _effectiveRowHeight];
 }
 static id (*old_rowView)(NSTableView *, SEL, NSInteger, BOOL);
-static id rowView(NSTableView *self, SEL s, NSInteger row, BOOL make) { NSView *v = old_rowView(self, s, row, make); if (hidden(self)) v.hidden = [hidden(self) containsIndex:row]; return v; }
+static id rowView(NSTableView *self, SEL s, NSInteger row, BOOL make) { NSView *v = old_rowView(self, s, row, make); if (make && v && self.usesAutomaticRowHeights) measure(self, row); if (hidden(self)) v.hidden = [hidden(self) containsIndex:row]; return v; }
 static void hide(NSTableView *t, NSIndexSet *rows, BOOL on) {
     NSMutableIndexSet *all = [[[NSMutableIndexSet alloc] init] autorelease]; if (hidden(t)) [all addIndexes:hidden(t)];
     if (on) [all addIndexes:rows]; else [all removeIndexes:rows];
@@ -202,7 +241,12 @@ SPACING(constraintGreaterThanOrEqualToSystemSpacingBelowAnchor, constraintGreate
 SPACING(constraintLessThanOrEqualToSystemSpacingBelowAnchor, constraintLessThanOrEqualToAnchor)
 @end
 
+// A click asked for by the program sends the action; Darling only does that for buttons. Safari's address field goes to its address that way when
+// Return came before the suggestions did.
+static void performClick(NSTextField *self, SEL s, id sender) { if (self.isEnabled) [self sendAction:self.action to:self.target]; }
+
 __attribute__((constructor)) static void install(void) {
+    class_addMethod(objc_getClass("NSTextField"), sel_registerName("performClick:"), (IMP)performClick, "v@:@");
     REPLACE("NSFont", "defaultLineHeightForFont", lineHeight);
     REPLACE("NSPopUpButtonCell", "imagePosition", popUpImage);
     REPLACE("NSToolbarItem", "drawInRect:highlighted:", itemDraw);
@@ -215,13 +259,15 @@ __attribute__((constructor)) static void install(void) {
     REPLACE("NSTableView", "_delegateCellViewForTableColumn:row:", delegateView); REPLACE("NSTableView", "makeViewWithIdentifier:owner:", makeView);
     REPLACE("NSTableView", "viewAtColumn:row:makeIfNecessary:", viewAt);
     REPLACE("NSTableView", "resizeWithOldSuperviewSize:", tableSize);
+    REPLACE("NSTableView", "setHeaderView:", header);
     REPLACE("NSTableView", "numberOfRows", rowCount);
     REPLACE("NSTableView", "_delegateSuppliesRowHeights", hasHeights);
     REPLACE("NSTableView", "_delegateHeightOfRow:", rowHeight);
     REPLACE("NSTableView", "_rowViewForRow:make:", rowView);
     REPLACE("NSComboBoxCell", "drawWithFrame:inView:", comboDraw);
     class_addMethod(objc_getClass("NSBox"), @selector(setFrameSize:), class_getMethodImplementation([NSView class], @selector(setFrameSize:)), "v@:{CGSize=dd}");
-    REPLACE("NSBox", "setFrameSize:", boxSize);
+    class_addMethod(objc_getClass("NSTableColumn"), @selector(init), (IMP)columnInit, "@@:");
+    REPLACE("NSBox", "setFrameSize:", boxSize); class_addMethod(objc_getClass("NSBox"), @selector(intrinsicContentSize), (IMP)boxNatural, "{CGSize=dd}@:");
     REPLACE("NSToolbarView", "layoutViewsWithWidth:setFrame:", barLayout);
     REPLACE("NSToolbarItemView", "drawRect:", itemView);
 }

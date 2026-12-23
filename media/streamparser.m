@@ -48,7 +48,7 @@
         if (type != 'moov' && type != 'moof') { for (int i = 24; i >= 0; i -= 8) if ((type >> i & 255) < 32) { [self fail:@"this is not an MP4 stream"]; return; } cut = size; continue; }
         if (size > 64 << 20) { [self fail:@"a header is too big"]; return; } if (n < size) return; b.end = p + size;
         if (type == 'moov') {
-            SOWMovie *m = SOWReadMovie(b); if (!m) { [self fail:@"no track that can be played"]; return; } if (m->protected) { [self fail:@"protected films are not played"]; return; }
+            SOWMovie *m = SOWReadMovie(b); if (!m) { [self fail:@"no track that can be played"]; return; }
             m->length = m->length ?: INFINITY; [movie release]; movie = [m retain]; LOG("stream: %lu tracks, %g s", (unsigned long)m->tracks.count, m->length);
             if (broken) [output streamDataParser:self didParseStreamDataAsAsset:m withDiscontinuity:YES]; else [output streamDataParser:self didParseStreamDataAsAsset:m]; broken = NO;
         } else if (!movie) { [self fail:@"samples before their description"]; return; } else done = 0, count = SOWReadFragment(movie, b, base, &due, &room);

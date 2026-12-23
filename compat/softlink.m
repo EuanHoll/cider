@@ -7,6 +7,7 @@ extern const void *SOWFindMedia(const char *);
 // WebKit wraps the picture of every layer that is not a tile of the page with this (whatever scrolls, moves or fades). Darling's layers take the surface itself.
 static const void *surfaceContents(const void *surface) { return surface ? CFRetain(surface) : NULL; }
 static void *SOWdlsym(void *handle, const char *name) {
+    if (name && !strncmp(name, "vk_cgImageRemoveBackground", 26)) return NULL;      // Copy Subject: without it WebKit says at once that there is none; an empty one never answered
     void *r = name ? (void *)SOWFindMedia(name) : NULL; if (!r) r = dlsym(handle, name);
     if (!r && name && !strcmp(name, "CAIOSurfaceCreate")) return (void *)surfaceContents;
     if (r || !name) return r;

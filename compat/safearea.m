@@ -6,8 +6,11 @@
 #define REPLACE(cls, sel, imp) do { Method m = class_getInstanceMethod(objc_getClass(cls), sel_registerName(sel)); if (m) *(IMP *)&old_##imp = method_setImplementation(m, (IMP)imp); } while (0)
 @interface NSView (Insets) - (NSEdgeInsets)safeAreaInsets; @end
 
-static NSEdgeInsets (*old_inherited)(NSView *, SEL);
-static NSEdgeInsets inherited(NSView *self, SEL s) {
+// The sidebar has a title of its own below the window's bar.
+static char kExtra; void SOWExtraTop(NSView *v, CGFloat h) { objc_setAssociatedObject(v, &kExtra, h > 0 ? @(h) : nil, OBJC_ASSOCIATION_RETAIN); [v setNeedsLayout:YES]; }
+static NSEdgeInsets (*old_inherited)(NSView *, SEL), windowInset(NSView *, SEL);
+static NSEdgeInsets inherited(NSView *self, SEL s) { NSEdgeInsets i = windowInset(self, s); NSNumber *n = objc_getAssociatedObject(self, &kExtra); if (n) i.top += n.doubleValue; return i; }
+static NSEdgeInsets windowInset(NSView *self, SEL s) {
     NSWindow *w = self.window; NSView *frame = self.superview;
     if (!frame || frame.superview || !w || !(w.styleMask & NSWindowStyleMaskFullSizeContentView) || ![w.contentView isDescendantOf:self]) return old_inherited(self, s);
     return NSEdgeInsetsMake(MAX(0, NSMaxY(self.frame) - NSMaxY(w.contentLayoutRect)), 0, 0, 0);
@@ -42,17 +45,29 @@ static void layoutWindow(NSWindow *self, SEL s) {
 // A scroll view below the bar starts its content where the bar ends, and lets it go on underneath.
 static void (*old_tileScroll)(NSScrollView *, SEL);
 static void inset(NSScrollView *v) {
-    if (!v.automaticallyAdjustsContentInsets || !v.window) return;
+    if (!v.automaticallyAdjustsContentInsets || !v.window || v.enclosingScrollView) return;  // one inside another goes under the bar with it
     if (!adjusted) adjusted = [[NSHashTable weakObjectsHashTable] retain]; [adjusted addObject:v];
     NSEdgeInsets now = v.contentInsets, want = v.safeAreaInsets; NSClipView *c = v.contentView; CGFloat y = NSMinY(c.bounds);
-    if (!NSEdgeInsetsEqual(now, want)) v.contentInsets = want;
+    if (!NSEdgeInsetsEqual(now, want)) { v.contentInsets = want; if ([c.documentView isKindOfClass:[NSTableView class]]) [c.documentView setFrameSize:NSMakeSize(NSWidth([c.documentView frame]), NSHeight(c.bounds))]; }
     // Until somebody scrolls it, it stays at the top.
     if (!c.documentView || !c.isFlipped || y == -want.top || (y != -now.top && (y > 0 || objc_getAssociatedObject(v, &kScrolled)))) return;
     [c scrollToPoint:NSMakePoint(NSMinX(c.bounds), -want.top)]; [v reflectScrolledClipView:c];
 }
+// A table fills the space there is, and that ends at the bar: as high as all of the scroll view, a list of three rows could be scrolled.
+static void (*old_tableSize)(NSTableView *, SEL, NSSize);
+static void tableSize(NSTableView *self, SEL s, NSSize z) {
+    NSClipView *c = (id)self.superview; NSScrollView *v = self.enclosingScrollView;
+    if (v && c == v.contentView && z.height == NSHeight(c.bounds)) {
+        NSEdgeInsets i = v.contentInsets; NSInteger n = self.numberOfRows; z.height = MAX(n > 0 ? NSMaxY([self rectOfRow:n - 1]) : 0, z.height - i.top - i.bottom);
+    }
+    old_tableSize(self, s, z);
+}
 static void tileScroll(NSScrollView *self, SEL s) {
     static int deep; if (deep > 6) return;  // a scroller and the list next to it can make each other come and go forever
-    deep++; old_tileScroll(self, s); deep--; inset(self);
+    deep++; old_tileScroll(self, s); deep--;
+    // Before the window has a size, a scroller left the contents -15 points wide. No constraint can be met with that, and the whole window stayed empty.
+    for (NSView *v in self.subviews) { NSRect f = v.frame; if (f.size.width < 0 || f.size.height < 0) { f.size.width = MAX(0, f.size.width); f.size.height = MAX(0, f.size.height); v.frame = f; } }
+    inset(self);
 }
 static void (*old_wheel)(NSScrollView *, SEL, NSEvent *);
 static void wheel(NSScrollView *self, SEL s, NSEvent *e) { objc_setAssociatedObject(self, &kScrolled, @YES, OBJC_ASSOCIATION_RETAIN); old_wheel(self, s, e); }
@@ -62,10 +77,15 @@ static void insetAll(NSView *v) { if ([v isKindOfClass:[NSScrollView class]]) in
 // For the look: what covers the content has changed.
 void SOWSafeAreaChanged(NSWindow *w) { insetAll(w.contentView); }
 
+// On a Mac the sidebar floats, and Safari keeps the page 8 points clear of it. Here it ends at the page, and the 8 points were a white strip.
+static void (*old_beside)(id, SEL, BOOL);
+static void beside(id self, SEL s, BOOL collapsed) { old_beside(self, s, YES); }
 __attribute__((constructor)) static void install(void) {
+    REPLACE("BrowserWindowContentSplitViewController", "_updateAdditionalSafeAreaInsetsForMainContentWithSidebarCollapsed:", beside);
     REPLACE("NSView", "_safeAreaInsetsFromSuperview", inherited);
     REPLACE("NSScrollView", "tile", tileScroll);
     REPLACE("NSScrollView", "scrollWheel:", wheel);
     REPLACE("NSScrollView", "setDocumentView:", setDocument);
     REPLACE("NSWindow", "layoutIfNeeded", layoutWindow);
+    Method m = class_getInstanceMethod([NSTableView class], @selector(setFrameSize:)); old_tableSize = (void *)method_getImplementation(m); class_replaceMethod([NSTableView class], @selector(setFrameSize:), (IMP)tableSize, method_getTypeEncoding(m));
 }

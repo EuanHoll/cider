@@ -14,7 +14,7 @@ static id imageWithImage(id self, SEL s, CGImageRef image, NSSize size) { return
 - (NSView *)_contentView; - (void)_selectTextWithRange:(NSRange)r; - (NSSize)constrainedSize; - (NSSize)_viewSize; - (BOOL)_sizeFollowsView; - (id)_view; - (void)_toolbarSizeDidChangeFromOldHeight:(CGFloat)h; - (void)_itemViewIntrinsicSizeDidChange:(id)item; - (void)layoutFrameSizeWithWidth:(CGFloat)w;
 @end
 static NSSize (*old_viewSize)(id, SEL);
-static NSSize viewSize(id self, SEL s) {
+static NSSize measure(id self, SEL s) {
     NSSize size = old_viewSize(self, s); NSView *v = [self _contentView]; BOOL width = NO, height = NO;
     for (NSLayoutConstraint *c in v.constraints) if (c.firstItem == v && !c.secondItem && c.active) { width |= c.firstAttribute == NSLayoutAttributeWidth; height |= c.firstAttribute == NSLayoutAttributeHeight; }
     if (!width && !height) return size;
@@ -22,6 +22,18 @@ static NSSize viewSize(id self, SEL s) {
     if (width && fitting.width > 0) size.width = fitting.width;
     if (height && fitting.height > 0) size.height = fitting.height;
     return size;
+}
+// One layout of the bar asks for the size of each item several times, and each answer solves the constraints of its views.
+static CFMutableDictionaryRef measured; static int measuring;
+static NSSize viewSize(id self, SEL s) {
+    if (![NSThread isMainThread]) return measure(self, s);
+    if (!measured) measured = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
+    NSValue *known = (id)CFDictionaryGetValue(measured, self); if (known) return known.sizeValue;
+    NSSize size = measure(self, s); if (measuring) CFDictionarySetValue(measured, self, [NSValue valueWithSize:size]); return size;
+}
+static void (*old_layoutItems)(NSView *, SEL, CGFloat, BOOL);
+static void layoutItems(NSView *self, SEL s, CGFloat width, BOOL setFrame) {
+    measuring++; @try { old_layoutItems(self, s, width, setFrame); } @finally { if (!--measuring && measured) CFDictionaryRemoveAllValues(measured); }
 }
 static void (*old_itemConstraints)(NSView *, SEL);
 static void itemConstraints(NSView *self, SEL s) {
@@ -90,6 +102,10 @@ static void barSize(NSWindow *self, SEL s, CGFloat was) {
     NSView *bar = [(id)self.toolbar _view]; [bar setFrameOrigin:NSMakePoint(NSMinX(bar.frame), NSMaxY(self.contentView.frame) - NSHeight(bar.frame))];
 }
 
+// A scroll bar took its direction from its first frame. One made before its scroll view had a size stood upright for good, with a dot for a knob.
+static BOOL (*old_upright)(NSScroller *, SEL);
+static BOOL upright(NSScroller *self, SEL s) { NSScrollView *v = (id)self.superview; if ([v isKindOfClass:[NSScrollView class]] && v.horizontalScroller == self) return NO; return old_upright(self, s); }
+
 // A web page's scroll bar is a layer whose top is at 0; its picture was drawn upside down there.
 static void (*old_drawScroller)(id, SEL, CALayer *, CGContextRef);
 static void drawScroller(id self, SEL s, CALayer *l, CGContextRef c) {
@@ -134,6 +150,14 @@ static NSRect visible(NSView *self, SEL s) {
     }
     return r;
 }
+// Safari checks its toolbar's buttons after every event, so with every turn of the wheel. Darling's drew themselves again, and
+// with them the window, also when that changed nothing.
+static void (*old_enableItem)(NSToolbarItem *, SEL, BOOL), (*old_enableControl)(NSControl *, SEL, BOOL), (*old_enableSegment)(NSSegmentedControl *, SEL, BOOL, NSInteger);
+static void enableItem(NSToolbarItem *self, SEL s, BOOL on) {
+    NSControl *v = (NSControl *)self.view; if (self.isEnabled != on || ([v respondsToSelector:@selector(isEnabled)] && v.isEnabled != on)) old_enableItem(self, s, on);
+}
+static void enableControl(NSControl *self, SEL s, BOOL on) { if (self.isEnabled != on) old_enableControl(self, s, on); }
+static void enableSegment(NSSegmentedControl *self, SEL s, BOOL on, NSInteger i) { if ([self isEnabledForSegment:i] != on) old_enableSegment(self, s, on, i); }
 static void (*old_displayDirty)(NSView *, SEL);
 static void displayDirty(NSView *self, SEL s) {
     if (self.needsDisplay && !NSIsEmptyRect(self.bounds) && NSIsEmptyRect(self.visibleRect)) objc_setAssociatedObject(self, &undrawn, @YES, OBJC_ASSOCIATION_RETAIN);
@@ -150,9 +174,10 @@ static void controlMouseDown(NSControl *self, SEL s, NSEvent *e) {
 }
 
 // A text field's text is at the top, also in a view whose coordinates start at the bottom. And a cell that moves its drawing rectangle moves the text.
+static BOOL framed(NSTextFieldCell *c) { return c.editable && (c.bezeled ? c.bezelStyle == NSTextFieldSquareBezel : c.bordered) && ![c isKindOfClass:[NSComboBoxCell class]]; }
 static void (*old_drawInterior)(NSTextFieldCell *, SEL, NSRect, NSView *);
 static void drawInterior(NSTextFieldCell *self, SEL s, NSRect f, NSView *v) {
-    CGFloat height = v && !v.isFlipped ? [self cellSizeForBounds:f].height : 0;
+    CGFloat height = v && !v.isFlipped && self.stringValue.length ? [self cellSizeForBounds:f].height : 0;      // an empty one may show its hint
     if (height > 0 && height < NSHeight(f)) { f.origin.y = NSMaxY(f) - height; f.size.height = height; }
     old_drawInterior(self, s, f, v);
 }
@@ -171,10 +196,37 @@ static NSAttributedString *text(NSTextFieldCell *self, SEL s) {
 }
 static NSRect (*old_titleRect)(NSTextFieldCell *, SEL, NSRect);
 static NSRect titleRect(NSTextFieldCell *self, SEL s, NSRect f) {
+    if (framed(self) && !self.bezeled) f = NSInsetRect(f, 3, MAX(0, floor((NSHeight(f) - 20) / 2)));
     static IMP plain; if (!plain) plain = class_getMethodImplementation([NSTextFieldCell class], @selector(drawingRectForBounds:));
     static BOOL busy; if (busy || class_getMethodImplementation(object_getClass(self), @selector(drawingRectForBounds:)) == plain) return old_titleRect(self, s, f);
     busy = YES; NSRect r = [self drawingRectForBounds:f]; busy = NO; return r;
 }
+// A field that is a little too low keeps its text whole: the line gets the room of the frame above and below.
+static NSRect wholeTitle(NSTextFieldCell *self, SEL s, NSRect f) {
+    NSRect r = titleRect(self, s, f); NSFont *t = self.font; CGFloat line = t ? ceil(t.ascender - t.descender) + 1 : 16;
+    if (!self.bezeled || !framed(self)) {   // a label of one line, exactly as wide as its text: a hair less and the last word went to a second line nobody sees
+        if (!self.editable && !self.bezeled && self.wraps && NSHeight(f) < line * 1.7) { NSTextAlignment a = self.alignment; if (a == NSCenterTextAlignment) r.origin.x -= 2; else if (a == NSRightTextAlignment) r.origin.x -= 3; r.size.width += a == NSCenterTextAlignment ? 4 : 3; }
+        return r;
+    }
+    if (NSHeight(r) < line && NSHeight(r) > 0) { CGFloat h = MIN(line, NSHeight(f) - 2); r.origin.y = NSMinY(f) + floor((NSHeight(f) - h) / 2); r.size.height = h; } return r;
+}
+
+// Fields to type into have a thin grey line with round corners, blue while they are typed into; Darling draws them as macOS 10.14 did, some with a black line.
+static void hint(NSTextFieldCell *c, NSRect f) {  // Darling draws it without a font, which is nothing at all
+    if (!c.placeholderString.length) return; NSMutableParagraphStyle *p = [[NSMutableParagraphStyle new] autorelease]; p.alignment = c.alignment; p.lineBreakMode = NSLineBreakByTruncatingTail;
+    [c.placeholderString drawInRect:f withAttributes:@{ NSFontAttributeName: c.font ?: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.5 alpha:0.7], NSParagraphStyleAttributeName: p }];
+}
+static void (*old_drawText)(NSTextView *, SEL, NSRect);
+static void drawText(NSTextView *self, SEL s, NSRect r) { old_drawText(self, s, r); NSTextField *f = (id)self.delegate; if (self.isFieldEditor && !self.string.length && [f isKindOfClass:[NSTextField class]] && framed(f.cell)) hint(f.cell, NSInsetRect(self.bounds, self.textContainer.lineFragmentPadding + self.textContainerInset.width, 0)); }
+static void (*old_drawField)(NSTextFieldCell *, SEL, NSRect, NSView *);
+static void drawField(NSTextFieldCell *self, SEL s, NSRect f, NSView *v) {
+    if (!framed(self) || !self.drawsBackground) return old_drawField(self, s, f, v); BOOL typed = [v respondsToSelector:@selector(currentEditor)] && [(NSTextField *)v currentEditor]; CGFloat w = typed ? 2 : 1;
+    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(f, w / 2, w / 2) xRadius:5 yRadius:5]; [(self.backgroundColor ?: [NSColor textBackgroundColor]) set]; [p fill];
+    p.lineWidth = w; [typed ? [NSColor colorWithCalibratedRed:0 green:0.48 blue:1 alpha:0.6] : [NSColor colorWithCalibratedWhite:0.5 alpha:self.enabled ? 0.5 : 0.25] set]; [p stroke]; if (self.stringValue.length) [self drawInteriorWithFrame:f inView:v]; else if (!typed) hint(self, [self titleRectForBounds:f]);
+}
+static NSRect (*old_ring)(NSTextField *, SEL); static NSRect ring(NSTextField *self, SEL s) { return framed(self.cell) && self.drawsBackground ? NSZeroRect : old_ring(self, s); }  // the blue line above is the ring; Darling's is square
+static NSSize (*old_fieldSize)(NSTextField *, SEL);
+static NSSize fieldSize(NSTextField *self, SEL s) { NSSize r = old_fieldSize(self, s); if (r.height > 0 && r.height < (self.bezeled ? 22 : 24) && (!self.bezeled || self.controlSize == NSRegularControlSize) && [self.cell isKindOfClass:[NSTextFieldCell class]] && framed(self.cell)) r.height = 24; return r; }
 
 // The text the address field shows while it is not edited is only a label: a click goes to the field around it.
 static id (*old_initInterior)(NSTextField *, SEL, NSRect, id);
@@ -248,18 +300,46 @@ static void loadView(NSViewController *self, SEL s) {
 
 // A view controller that is itself an object in a nib, with its view connected there, is told that the view has loaded.
 static int loadingKey;
+static char loadedKey;
 static NSView *(*old_controllerView)(id, SEL);
 static NSView *controllerView(NSViewController *self, SEL s) {
     if (self.isViewLoaded) return old_controllerView(self, s);
     objc_setAssociatedObject(self, &loadingKey, @YES, OBJC_ASSOCIATION_RETAIN); // now viewDidLoad comes from the old -view
-    NSView *v = old_controllerView(self, s); objc_setAssociatedObject(self, &loadingKey, nil, OBJC_ASSOCIATION_RETAIN); return v;
+    NSView *v = old_controllerView(self, s); objc_setAssociatedObject(self, &loadingKey, nil, OBJC_ASSOCIATION_RETAIN); if (v) objc_setAssociatedObject(self, &loadedKey, @YES, OBJC_ASSOCIATION_RETAIN); return v;
 }
 @interface NSViewController (SOWAwake) @end
 @implementation NSViewController (SOWAwake)
-- (void)awakeFromNib { [super awakeFromNib]; if (self.isViewLoaded && !objc_getAssociatedObject(self, &loadingKey)) [self viewDidLoad]; }
+- (void)awakeFromNib {                                  // comes again with each nib it owns, also those of a table's cells: every row in the sidebar made Safari set up and reload the whole list
+    [super awakeFromNib]; if (!self.isViewLoaded || objc_getAssociatedObject(self, &loadingKey) || objc_getAssociatedObject(self, &loadedKey)) return;
+    objc_setAssociatedObject(self, &loadedKey, @YES, OBJC_ASSOCIATION_RETAIN); [self viewDidLoad];
+}
 @end
 
 // Safari's sidebar asks for rows whose title it does not have yet; an exception there stops the rest of the sidebar from being drawn.
+// Safari puts a page's dialogs (alert, prompt, logins) somewhere else each time, so that nobody is tricked into a click. It asks for places beyond the
+// free part of the page as well. A Mac then leaves that wish out; Darling's layout made the page higher, or never came to an end. So: above the middle.
+@interface NSObject (SOWDialogs) - (NSView *)dimmingView; - (NSView *)tabDialogView; @end
+static NSArray *(*old_dialogPlace)(id, SEL, long, double, double);
+static NSArray *dialogPlace(id self, SEL s, long place, double top, double away) {
+    NSWindow *w = [self dimmingView].window; double bar = w ? NSHeight(w.contentView.frame) - NSMaxY(w.contentLayoutRect) : 0;       // the toolbar, which its layout counts twice
+    double most = MAX((NSHeight([self dimmingView].bounds) - NSHeight([self tabDialogView].frame)) / 2 - top - bar - 5, 0); return old_dialogPlace(self, s, place, top, -fmod(fabs(away), most + 1));
+}
+// Return in a text field that has nothing to do itself presses the default button, as in a page's prompt() or a login.
+static void (*old_endEditing)(NSTextField *, SEL, NSNotification *);
+static void endEditing(NSTextField *self, SEL s, NSNotification *n) {
+    NSWindow *w = [[self.window retain] autorelease]; NSEvent *e = [NSApp currentEvent]; BOOL press = [n.userInfo[@"NSTextMovement"] intValue] == NSReturnTextMovement && !self.action && w.defaultButtonCell && e.type == NSKeyDown;
+    old_endEditing(self, s, n); if (press) dispatch_async(dispatch_get_main_queue(), ^{ [w performKeyEquivalent:e]; });      // once the field has finished
+}
+// A search field sends its action shortly after each letter; Darling's waits for Return. Find on page, bookmarks and history search as one types.
+@interface NSSearchField (SOWSearch) - (void)_sowSearch; @end
+@implementation NSSearchField (SOWSearch) - (void)_sowSearch { if (self.action) [self sendAction:self.action to:self.target]; } @end
+static void (*old_searchChange)(NSSearchField *, SEL, NSNotification *);
+static void searchChange(NSSearchField *self, SEL s, NSNotification *n) {
+    old_searchChange(self, s, n); [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(_sowSearch) object:nil]; if (self.sendsWholeSearchString) return;
+    [self performSelector:@selector(_sowSearch) withObject:nil afterDelay:self.sendsSearchStringImmediately ? 0 : self.stringValue.length < 3 ? 0.4 : 0.2];
+}
+// Escape presses the button that waits for it, also from a text field.
+static void escape(NSWindow *self, SEL s, id sender) { NSEvent *e = [NSApp currentEvent]; if (e.type == NSKeyDown && e.keyCode == 53) [self performKeyEquivalent:e]; }
 static void (*old_setString)(id, SEL, NSString *);
 static void setString(id self, SEL s, NSString *t) { old_setString(self, s, t ?: @""); }
 
@@ -271,6 +351,15 @@ static void becomeKey(NSWindow *self, SEL s) {
     NSWindow *before = [[NSApp.keyWindow retain] autorelease]; if (before == self) before = nil;
     if (before) [NSApp _setKeyWindow:nil];
     old_becomeKey(self, s); [before resignKeyWindow];
+}
+
+// Safari's history sends visits and their titles to its service in batches. A title that comes in the same millisecond as its visit, as often here, can get lost
+// between two of them ("(no title)" in the History). So it is told once more.
+@interface NSObject (SOWVisit) - (NSString *)title; @end
+static void (*old_titled)(id, SEL, id);
+static void titled(id self, SEL s, id visit) {
+    old_titled(self, s, visit); if (![visit title].length) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ old_titled(self, s, visit); });
 }
 
 __attribute__((constructor)) static void install(void) {
@@ -288,6 +377,7 @@ __attribute__((constructor)) static void install(void) {
     REPLACE("NSToolbar", "_allowedToolbarItems", allowedItems);
     REPLACE("NSToolbar", "loadDefaultItemsIfNeeded", loadDefaults);
     REPLACE("NSScrollerImp", "drawLayer:inContext:", drawScroller);
+    REPLACE("NSScroller", "isVertical", upright);
     REPLACE("NSWindow", "_toolbarSizeDidChangeFromOldHeight:", barSize);
     REPLACE("NSToolbar", "toolbarWillAddItem:", otherAdded);
     REPLACE("NSToolbar", "toolbarDidRemoveItem:", otherRemoved);
@@ -298,16 +388,20 @@ __attribute__((constructor)) static void install(void) {
     REPLACE("NSView", "setFrame:", setFrame);
     REPLACE("NSView", "calculateVisibleRect", visible);
     REPLACE("NSView", "_displayIfNeededWithoutViewWillDraw", displayDirty);
+    REPLACE("NSToolbarItem", "setEnabled:", enableItem); REPLACE("NSControl", "setEnabled:", enableControl); REPLACE("NSSegmentedControl", "setEnabled:forSegment:", enableSegment);
     REPLACE("NSControl", "mouseDown:", controlMouseDown);
     REPLACE("NSTextField", "safari_boundingRectForCharacterRange:", characterRect);
     REPLACE("NSTextFieldCell", "drawInteriorWithFrame:inView:", drawInterior);
-    REPLACE("NSTextFieldCell", "titleRectForBounds:", titleRect);
+    REPLACE("NSTextFieldCell", "titleRectForBounds:", titleRect); { Method m = class_getInstanceMethod([NSTextFieldCell class], @selector(titleRectForBounds:)); if (m) method_setImplementation(m, (IMP)wholeTitle); } REPLACE("NSTextFieldCell", "drawWithFrame:inView:", drawField); REPLACE("NSTextField", "focusRingMaskBounds", ring); REPLACE("NSTextView", "drawRect:", drawText); REPLACE("NSSearchField", "textDidChange:", searchChange);
+    { Method m = class_getInstanceMethod([NSWindow class], @selector(cancelOperation:)); if (m) method_setImplementation(m, (IMP)escape); } REPLACE("NSTextField", "intrinsicContentSize", fieldSize);
     REPLACE("NSCell", "font", cellFont);
     REPLACE("NSTextFieldCell", "attributedStringValue", text);
-    REPLACE("NSTextField", "setStringValue:", setString);
+    REPLACE("TabDialogInstaller", "_dialogPlacementConstraintsForPlacement:verticalOffset:additionalOffsetToAvoidClickJacking:", dialogPlace);
+    REPLACE("NSTextField", "setStringValue:", setString); REPLACE("NSTextField", "textDidEndEditing:", endEditing);
     REPLACE("InteriorUnifiedField", "wantsUpdateLayer", never);
     REPLACE("InteriorUnifiedField", "initWithFrame:unifiedField:", initInterior);
-    REPLACE("NSToolbarItem", "_viewSize", viewSize);
+    REPLACE("NSToolbarItem", "_viewSize", viewSize); REPLACE("NSToolbarView", "layoutViewsWithWidth:setFrame:", layoutItems);
     REPLACE("NSToolbarItemView", "updateConstraintsForSubtreeIfNeeded", itemConstraints);
     REPLACE("NSToolbarView", "_insertItem:atIndex:", insertItem);
+    REPLACE("WBSHistoryServiceStore", "visitTitleWasUpdated:", titled);
 }

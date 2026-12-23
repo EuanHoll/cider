@@ -12,7 +12,7 @@ struct Proc {
     HANDLE loaded = CreateEventW(0, TRUE, FALSE, 0), arrived = CreateEventW(0, TRUE, FALSE, 0), retire = CreateEventW(0, TRUE, FALSE, 0), gone = CreateEventW(0, TRUE, FALSE, 0);
     Shared *s = nullptr;
     struct dtape_task *task = nullptr;
-    std::atomic<bool> dead{false}, replaced{false}; bool is_loaded = false, top = false, forked = false; u64 dyld_info[2] = {};      // replaced: by another program, under the same number
+    std::atomic<bool> dead{false}, replaced{false}, late{false}; bool is_loaded = false, top = false, forked = false; u64 dyld_info[2] = {};      // replaced: by another program, under the same number
     std::mutex call_lock;                               // one call into the process at a time
     std::mutex lock; std::vector<KThread *> threads; int threads_started = 0;
     std::vector<FileP> table;                           // its sockets; IoLock
@@ -42,7 +42,7 @@ HANDLE mach_thread_new(Proc &p, Slot *slot);             // for the calling thre
 KThread *mach_adopt();                                  // for the calling thread, which works for the kernel
 void mach_thread_end();
 void mach_wake_all(Proc &p);                            // ends every wait of its threads
-void mach_task_new(Proc &p, Proc *from);
+void mach_task_new(Proc &p, Proc *from); void mach_task_late(Proc &p, Proc &from); void wait_for_system(Proc &p);      // late: it has no parent yet; server.cpp
 void mach_task_end(Proc &p);
 u32 mach_thread_port();
 void mach_loaded(Proc &p, u64 dyld_info, u64 size);
@@ -51,3 +51,7 @@ void mach_run(const std::function<void()> &fn);         // in kernel context
 void mach_serve(Slot &s, const std::vector<FileP> &fds, std::vector<FileP> &reply_fds);    // a request of libsystem_kernel
 enum : u32 { NOTE_EXIT_ = 0x80000000, NOTE_FORK_ = 0x40000000, NOTE_EXEC_ = 0x20000000 };
 void mach_proc_event(int pid, u32 what, i64 data);
+
+// surfaces.cpp: IOSurfaces
+int surface_retain(int pid, FileP memory, u32 hint, bool global, u32 &id); int surface_release(int pid, u32 id);
+FileP surface_find(int pid, u32 id, FileP memory = nullptr); u32 surface_holders(int pid, u32 id, bool &global); void surfaces_forget(int pid);

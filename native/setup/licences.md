@@ -6,16 +6,20 @@ if one is the same or has the same name. Safari itself comes from the user's own
 
 | Part | Where | Licence |
 | --- | --- | --- |
-| cider.exe, Safari.exe, Cider Setup.exe | `files`, main folder | GPLv3 (this project, github.com/EuanHoll/cider) |
+| cider.exe, ciderfilm.exe, Safari.exe, Cider Setup.exe | `files`, main folder | GPLv3 (this project, github.com/EuanHoll/cider) |
 | ciderserver.exe | `files` | **two licences in one program**: this project and darlingserver's glue code (GPLv3), and Apple's open-source XNU kernel code (APSL 2.0). See below |
 | Darling's libraries and programs, x86-64 only | `files\mac.cpio.xz` | Darling's own code GPLv3. Its about 180 parts have their own: APSL 2.0 (libc, dyld, objc4, launchd, ...), Apache 2.0 (Swift, libdispatch, ...), MIT (Cocotron), LGPL, GPLv2, BSD, ... `Darling parts, list.txt` names each with its repository and commit; `Darling parts.txt` has their texts |
 | Helvetica Neue look-alike (Nimbus Sans), Mac system sounds, GCC's runtime | inside, `usr/share/licenses` has the texts | AGPLv3 with font exception; CC0; GPLv3 with runtime exception |
 | Icons of Darling's programs (Adwaita) | inside | LGPLv3 or CC BY-SA 3.0 |
 | Stub libraries, libsafari_compat.dylib, libsafari_media.dylib, window backends, libGL, libEGL, libdbus stand-in | inside | GPLv3 (this project; the window backends follow Cocotron's, MIT, and Darling's, GPLv3). Stubs have only names of functions, no code of Apple's. Some wrap a library of Darling's, which keeps its licence |
+| Darling's constraint solver with a correction, and the Kiwi library in it (`scripts/build-layout.sh`) | inside, part of `libsafari_compat.dylib` | MIT (Cocotron); Kiwi BSD |
+| Two shaders of WebGL after the ANGLE project's (`compat/webgl.m`) | inside, part of `libsafari_compat.dylib` | BSD |
 | FreeType 2.14.1 | inside | FreeType licence (FTL) |
-| fontconfig 2.16.0, libpng 1.6.50, libtiff 4.7.0, giflib 5.2.2 | inside | MIT-like, each its own |
+| fontconfig 2.16.0, libpng 1.6.50, libtiff 4.7.0, giflib 5.2.2, Brotli 1.1.0 | inside | MIT-like, each its own |
 | libjpeg-turbo 2.1.5.1 | inside | IJG and BSD |
 | libwebp 1.6.0, dav1d 1.5.3, libavif 1.3.0 with libyuv | inside, `libsow_codecs.dylib` | BSD, each its own |
+| FFmpeg 8.0.1, with the files in `native/media` | inside, `usr/lib/native` | LGPL 2.1 or later; no GPL or non-free part is switched on. Its source and `build-ffmpeg.sh` must go with it. It has no H.264, HEVC or AAC decoder: those are Windows' own |
+| LLVM 21.1.8, a part | `files\cider-llvm.dll` | Apache 2.0 with LLVM exceptions |
 | HarfBuzz 15.2.0 | inside, `libsow_text.dylib` | MIT-like |
 | Fonts: Inter, Liberation | inside | SIL Open Font Licence 1.1 |
 | Fonts: DejaVu | inside | Bitstream Vera licence, free |

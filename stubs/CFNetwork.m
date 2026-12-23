@@ -3,10 +3,11 @@
 typedef const void *CFTypeRef;
 extern signed char _CFHostIsDomainTopLevel(CFTypeRef name);
 extern CFTypeRef CFStringCreateWithCString(CFTypeRef allocator, const char *s, unsigned encoding); extern void CFRelease(CFTypeRef);
-extern char *strchr(const char *, int); extern int snprintf(char *, unsigned long, const char *, ...);
+extern char *strchr(const char *, int); extern void *memcpy(void *, const void *, unsigned long); extern int snprintf(char *, unsigned long, const char *, ...);
 static int isSuffix(const char *s) { CFTypeRef n = CFStringCreateWithCString(0, s, 0x08000100); int r = n && _CFHostIsDomainTopLevel(n); if (n) CFRelease(n); return r; }
-PROVIDE_C(const char *, topLevelDomain, "__CFHostGetTopLevelDomain", (const char *host)) {
-    for (const char *s = host; s; s = strchr(s, '.') ? strchr(s, '.') + 1 : 0) if (isSuffix(s)) return s;
+PROVIDE_C(const char *, topLevelDomain, "__CFHostGetTopLevelDomain", (const char *given, unsigned long length)) {        // it need not end in a zero: Safari's own buffer has no room for one when the name has 16 letters
+    char host[1024]; if (!given || length >= sizeof host) return 0; memcpy(host, given, length); host[length] = 0;
+    for (const char *s = host; s; s = strchr(s, '.') ? strchr(s, '.') + 1 : 0) if (isSuffix(s)) return given + (s - host);
     return 0;
 }
 

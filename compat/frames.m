@@ -1,0 +1,79 @@
+// When a layer tree is drawn. Darling starts a timer of 1/60 second at each request and stops it once nothing more is asked for. A film with 60
+// pictures a second then waits a whole picture's time for each, first in WebKit's GPU process, then in Safari's window, and on a screen with 144
+// refreshes a second pictures stay for two refreshes or three, as it happens: everything that moves trembles.
+// In the GPU process the first request draws at once. In Safari's window pictures keep to the screen's refreshes: every second one at 144 (each one at
+// 60 or 75), a film's at the next one. Movements are drawn for the moment when the picture will be seen, and the picture waits for that moment
+// (native/src/gl.cpp), however long the drawing took.
+#import "sow.h"
+#import <objc/runtime.h>
+#include <QuartzCore/QuartzCore.h>
+#include <pthread.h>
+#include "../native/src/window.h"
+
+struct elf_calls { void *(*dlopen)(const char *); int (*dlclose)(void *); void *(*dlsym)(void *, const char *); };     // the first of Darling's
+extern const struct elf_calls *_elfcalls __attribute__((weak_import)); static int64_t (*window_call)(uint32_t, struct win_call *);
+
+__thread double SOWPictureTime;                         // when the picture that is being drawn will be seen, 0: now
+static struct { double at, period, asked; int64_t number; int each, ahead, more; } screen;       // a refresh, its number; a picture for each of so many, shown so many later, and `more` as long as the card is slow
+static BOOL look(void) {
+    double now = CACurrentMediaTime(), v[2]; if (now - screen.asked < 1) return screen.period > 0; screen.asked = now;
+    struct win_call c = { .p = v }; if (!window_call || !window_call(WIN_CLOCK, &c) || v[1] < 0.002 || v[1] > 0.05) { screen.period = 0; return NO; }
+    if (screen.period) screen.number += llround((v[0] - screen.at) / v[1]); screen.at = v[0]; screen.period = v[1];
+    screen.each = MAX(1, (int)(1 / v[1] / 60 + 0.05)); screen.ahead = (int)ceil(0.0065 / v[1] + 0.5); return YES;        // 6.5 ms are for drawing
+}
+static double refresh(double t, int each) {             // the first one from then on whose number is a multiple
+    int64_t n = screen.number + (int64_t)ceil((t - screen.at) / screen.period - 1e-3); n += ((-n) % each + each) % each; return screen.at + (n - screen.number) * screen.period;
+}
+// For films (media/renderers.m): the refresh nearest to a time, and the time between them, 0: unknown. On any thread.
+double SOWNearestRefresh(double t, double *period) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&lock); *period = look() ? screen.period : 0; if (*period) t = screen.at + round((t - screen.at) / *period) * *period; pthread_mutex_unlock(&lock); return t;
+}
+double SOWNextPicture(double after) { return look() ? refresh(after, screen.each) : after + 1 / 60.; }      // the main thread draws the window then
+static void judge(int64_t ready) {                      // Were the last pictures there in time? A large window and a busy card can take longer than 6.5 ms: then a little later, but evenly.
+    static int all, missed, calm; static double worst; if (!ready) return; double late = ready / 1e9 - 1; all++; worst = MAX(worst, late); if (late > 0.35 * screen.period && late < 2.35 * screen.period) missed++;
+    if (all < 36) return; if (missed > 2 && screen.more < 2) screen.more++, calm = 0; else if (screen.more && worst < -0.8 * screen.period) { if (++calm > 7) screen.more--, calm = 0; } else calm = 0; all = missed = 0; worst = -1;
+}
+static NSHashTable *contexts; static char lastKey, nextKey; static Ivar timerPlace; static BOOL service, film; static void (*old_start)(id, SEL), (*old_fire)(id, SEL, id), (*old_film)(id, SEL), (*old_begin)(id, SEL, double, void *);
+static double number(id self, void *key) { return [objc_getAssociatedObject(self, key) doubleValue]; }
+static void keep(id self, void *key, double v) { objc_setAssociatedObject(self, key, @(v), OBJC_ASSOCIATION_RETAIN); }
+static void at(id self, NSTimer *t, double when, double now) { keep(self, &nextKey, when); [t setFireDate:[NSDate dateWithTimeIntervalSinceNow:MAX(0, when - now)]]; }
+static void start(id self, SEL s) {
+    if (![NSThread isMainThread]) { old_start(self, s); return; }
+    NSTimer *had = object_getIvar(self, timerPlace); old_start(self, s); NSTimer *t = object_getIvar(self, timerPlace); double now = CACurrentMediaTime(), last = number(self, &lastKey);
+    if (service || !look()) { if (!had) [t setFireDate:[NSDate dateWithTimeIntervalSinceNow:MAX(0, MIN(last + 0.005 - now, 0.005))]]; return; }
+    if (!contexts) contexts = [[NSHashTable weakObjectsHashTable] retain]; if (!had) [contexts addObject:self];
+    double when = refresh(MAX(now, last + screen.period / 2), film ? 1 : screen.each); if (!had || (film && when < number(self, &nextKey) - 1e-4)) at(self, t, when, now);
+}
+static void fire(id self, SEL s, id timer) {
+    double now = CACurrentMediaTime(); if (service || !look()) { keep(self, &lastKey, now); old_fire(self, s, timer); return; }
+    double when = number(self, &nextKey); if (now < when || now - when > screen.period * screen.each) when = refresh(now - screen.period * (screen.each - 1e-3), screen.each); keep(self, &lastKey, when);     // hardly late: still the picture that was meant
+    double seen = when + (screen.ahead + screen.more) * screen.period; struct win_call c = { .rect = { seen - screen.period / 2 } }; judge(window_call(WIN_DUE, &c));       // half a refresh before, as Windows takes what is there then
+    SOWPictureTime = seen; old_fire(self, s, timer); SOWPictureTime = 0; c.rect.x = 0; window_call(WIN_DUE, &c);
+    NSTimer *t = object_getIvar(self, timerPlace); if (t) { now = CACurrentMediaTime(); at(self, t, refresh(MAX(when + screen.period / 2, now - screen.period / 2), screen.each), now); }
+}
+static void filmed(id self, SEL s) { film = YES; old_film(self, s); film = NO; }          // on the main thread
+static void beginFrame(id self, SEL s, double t, void *stamp) { old_begin(self, s, SOWPictureTime ?: t, stamp); }
+// While the main thread has a queue of work (ten new tabs) the timer above never has its turn, and the window stands still until all is done.
+// And every step of that work was followed by laying out and drawing the whole window, which the next step changed again. So windows are brought up to
+// date again only after as long as the last time took (at once after a key or click), and what they drew is shown right then if it is late.
+static void (*old_all)(id, SEL); extern double SOWLastInput;
+@interface SOWLateDisplay : NSObject @end
+static double ended, took; static BOOL later;
+static void all(id self, SEL s) {
+    double now = CACurrentMediaTime(), wait = SOWLastInput > ended ? 0 : MIN(took, 0.06) - (now - ended);
+    if (took > 0.005 && wait > 0) { if (!later) { later = YES; [SOWLateDisplay performSelector:@selector(display) withObject:nil afterDelay:wait inModes:@[NSRunLoopCommonModes, NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode]]; } return; }
+    [objc_getClass("CATransaction") flush];                                        // Safari changes its tab bar in the commit, for which Darling uses such a timer as well
+    old_all(self, s); ended = CACurrentMediaTime(); took = ended - now; if (took < 0.005) return;
+    for (id c in contexts.allObjects) { NSTimer *t = object_getIvar(c, timerPlace); if (t && ended - number(c, &nextKey) > 0.02) [t fire]; }
+}
+@implementation SOWLateDisplay
++ (void)display { later = NO; took = 0; all(NSApp, @selector(_displayAllWindowsIfNeeded)); }
+@end
+__attribute__((constructor)) static void begin(void) {
+    Class c = objc_getClass("CALayerContext"); Method a = class_getInstanceMethod(c, sel_getUid("startTimerIfNeeded")), b = class_getInstanceMethod(c, sel_getUid("timer:")); if (!a || !b || !(timerPlace = class_getInstanceVariable(c, "_timer"))) return;
+    void *lib = &_elfcalls && _elfcalls ? _elfcalls->dlopen("cider-window") : NULL; if (lib) window_call = _elfcalls->dlsym(lib, "window_call"); service = getenv("SOW_SERVICE") != NULL;
+    old_start = (void *)method_setImplementation(a, (IMP)start); old_fire = (void *)method_setImplementation(b, (IMP)fire);
+    Method f = class_getInstanceMethod(objc_getClass("CALayerHost"), sel_getUid("_frameDidChange")), r = class_getInstanceMethod(objc_getClass("CARenderer"), sel_getUid("beginFrameAtTime:timeStamp:"));
+    if (!service && !getenv("SOW_NOQUEUE")) old_all = (void *)method_setImplementation(class_getInstanceMethod(objc_getClass("NSApplication"), sel_getUid("_displayAllWindowsIfNeeded")), (IMP)all);
+    if (f) old_film = (void *)method_setImplementation(f, (IMP)filmed); if (r) old_begin = (void *)method_setImplementation(r, (IMP)beginFrame);
+}

@@ -11,7 +11,8 @@ class Page(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 web = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Page); threading.Thread(target=web.serve_forever, daemon=True).start()
 # webkit runs in an instance (launchd and Safari's helper processes) and loads a page from a web server in this script
-commands = {'jsc': [exe, '--folder', here, *dyld, jsc, '--useDollarVM=1', '/Volumes/win/jsc.js'],
+commands = {'clips': [exe, '--env', 'DYLD_INSERT_LIBRARIES=/usr/local/lib/libsafari_compat.dylib', here / 'bin' / 'clips'],
+            'jsc': [exe, '--folder', here, *dyld, jsc, '--useDollarVM=1', '/Volumes/win/jsc.js'],
             'webkit': [exe, '--instance', 'test', *dyld, '--env', 'DYLD_INSERT_LIBRARIES=/usr/local/lib/libsafari_compat.dylib', here / 'bin' / 'webkit', f'http://127.0.0.1:{web.server_port}/',
                        "document.title == 'native 42' && document.querySelector('h1').offsetHeight > 20 ? 'as expected' : 'wrong: ' + document.title"]}
 wanted = {'webkit': 'page: as expected'}
@@ -22,7 +23,7 @@ def run(t):
     return ok, text.decode('utf8', 'replace'), time.time() - start
 failed = 0
 with ThreadPoolExecutor(6) as pool:
-    jobs = {t: [pool.submit(run, t) for _ in range(times)] for t in args or sorted(p.name for p in (here / 'bin').iterdir() if have_app or p.name != 'webkit') + ['jsc'] * have_app}
+    jobs = {t: [pool.submit(run, t) for _ in range(times)] for t in args or sorted(p.name for p in (here / 'bin').iterdir() if p.suffix != '.dylib' and (have_app or p.name != 'webkit')) + ['jsc'] * have_app}
     for t, runs in jobs.items():
         r = [x.result() for x in runs]; bad = [x for x in r if not x[0]]; failed += len(bad)
         if bad: print(bad[0][1][-3000:])

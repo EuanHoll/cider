@@ -26,6 +26,10 @@ static const CGFloat titlebar_height = 28;             // as on macOS 11 and lat
 enum { WINDOWS_KIND = 3 };                                // what the CoreGraphics side calls its connection
 static const NSUInteger buttons_only = NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskClosable;
 
+@interface CGSWindow (Zoom)
+- (BOOL) zoomToplevel;                                   // CoreGraphics.m has these
+- (BOOL) toplevelIsZoomed;
+@end
 @interface NSApplication (Backend)
 - (BOOL) _mayTakeInputFocus;
 - (void) _systemFocusMovedToAnotherClient;
@@ -52,6 +56,7 @@ static const NSUInteger buttons_only = NSWindowStyleMaskMiniaturizable | NSWindo
 @interface WindowsDisplay : DarlingDisplay <CGSNativeConnectionObserver> { @public NSMutableDictionary *_all; id _focused; }
 - (void) window: (WindowsWindow *) w focused: (BOOL) gained;
 - (void) windowHoldsFocus: (WindowsWindow *) w;
+- (void) windowLeaves: d unless: other;
 - (void) lastWindowGone;
 @end
 
@@ -198,6 +203,7 @@ static void toplevel_event(CGSWindow *window, const CGSToplevelEvent *e, void *s
 }
 - (void) dealloc { [self invalidate]; [super dealloc]; }
 - (void) invalidate {                                   // may come more than once
+    [(WindowsDisplay *) [NSDisplay currentDisplay] windowLeaves: _delegate unless: nil];
     [_old release]; _old = nil; [_context release]; _context = nil; [_window setToplevelEventProc: NULL info: NULL]; [_delegate platformWindowDidInvalidateCGContext: self]; _delegate = nil; [_parent release]; _parent = nil;
     if (_strip) { W(WIN_STRIP, .window = handle(self)); [_strip close]; [_strip release]; _strip = nil; [(WindowsDisplay *) [NSDisplay currentDisplay] lastWindowGone]; }
     if (_window) { [((WindowsDisplay *) [NSDisplay currentDisplay])->_all removeObjectForKey: @(handle(self))]; CGSReleaseWindow(CGSMainConnectionID(), [_window windowId]); }
@@ -248,6 +254,7 @@ static void toplevel_event(CGSWindow *window, const CGSToplevelEvent *e, void *s
 }
 
 - (void) titlebar {
+    static BOOL busy; if (busy) return; busy = YES;     // a window without buttons makes them, in vain, whenever it is asked for one, and that comes back here
     NSThemeFrame *frame = (NSThemeFrame *) [[_delegate contentView] superview]; while (frame && ![frame isKindOfClass: [NSThemeFrame class]]) frame = (NSThemeFrame *) [frame superview];
     BOOL shown = _bar == kCGSToplevelTitlebarStandard && !(_style & NSWindowStyleMaskFullScreen);
     if (frame) {
@@ -260,7 +267,7 @@ static void toplevel_event(CGSWindow *window, const CGSToplevelEvent *e, void *s
             for (NSView *v in [frame subviews]) if ([v isKindOfClass: objc_getClass("NSTitlebarContainerView")]) [v setHidden: YES];
         }
     }
-    [self layout];
+    [self layout]; busy = NO;
 }
 - (void) layout {                                       // where Windows finds the title bar and the buttons
     CGSToplevelDecorationLayout l = {.titleHeight = _bar == kCGSToplevelTitlebarStandard && !(_style & NSWindowStyleMaskFullScreen) ? titlebar_height : 0, .size = NSSizeToCGSize(_frame.size), .resizable = (_style & NSWindowStyleMaskResizable) != 0};
@@ -280,7 +287,7 @@ static void toplevel_event(CGSWindow *window, const CGSToplevelEvent *e, void *s
 }
 
 - (void) strip {
-    BOOL wanted = _window && _style & NSWindowStyleMaskTitled && _style & NSWindowStyleMaskFullSizeContentView && ![_delegate isKindOfClass: [NSPanel class]] && [_delegate canBecomeMainWindow] && [[NSApp mainMenu] numberOfItems];
+    BOOL wanted = _window && _style & NSWindowStyleMaskTitled && _style & NSWindowStyleMaskFullSizeContentView && ![_delegate isKindOfClass: [NSPanel class]] && [_delegate canBecomeMainWindow] && [_delegate canBecomeKeyWindow] && [[NSApp mainMenu] numberOfItems];
     if (!wanted && _strip) { W(WIN_STRIP, .window = handle(self)); [_strip close]; [_strip release]; _strip = nil; }
     if (!wanted) return;
     if (!_strip) {
@@ -333,9 +340,11 @@ static void toplevel_event(CGSWindow *window, const CGSToplevelEvent *e, void *s
 - (void) deminiaturize { [_window deminiaturizeToplevel]; }
 - (BOOL) isMiniaturized { return [_window toplevelIsMiniaturized]; }
 - (BOOL) isOccluded { return NO; }
+- (BOOL) zoomByWindowSystem { return [_window zoomToplevel]; }
+- (BOOL) isZoomedByWindowSystem { return [_window toplevelIsZoomed]; }
 - (BOOL) isFullScreen { return [_window toplevelIsFullscreen]; }
 
-- (void) setDelegate: d { _delegate = d; [self syncDelegateProperties]; }
+- (void) setDelegate: d { [(WindowsDisplay *) [NSDisplay currentDisplay] windowLeaves: _delegate unless: d]; _delegate = d; [self syncDelegateProperties]; }
 - delegate { return _delegate; }
 - (void) syncDelegateProperties { [_window setToplevelIgnoresMouseEvents: [_delegate ignoresMouseEvents]]; if (_delegate && [_delegate alphaValue] != _alpha) [self setAlphaValue: [_delegate alphaValue]]; }
 - (void) setAlphaValue: (CGFloat) a { _alpha = a; [_window setToplevelAlpha: a]; }
@@ -394,7 +403,7 @@ static void toplevel_event(CGSWindow *window, const CGSToplevelEvent *e, void *s
         [[NSRunLoop currentRunLoop] performSelector: @selector(platformWindowWillClose:) target: d argument: self order: 0 modes: @[NSDefaultRunLoopMode, NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode]]; break;
     case kCGSToplevelEventFrameChanged: {
         BOOL sized = !NSEqualSizes(_frame.size, NSSizeFromCGSize(e->rect.size)); _frame = NSRectFromCGRect(e->rect); if (sized) [self newSize];
-        [d platformWindow: self frameChanged: [self frame] didSize: e->resized]; if (e->resized) [d displayIfNeeded]; break;    // Windows waits a moment for the new picture
+        [d platformWindow: self frameChanged: [self frame] didSize: e->resized]; if (e->resized) [d displayIfNeeded]; break;   
     }
     case kCGSToplevelEventExposed: [self flushBuffer]; [d platformWindowExposed: self inRect: [self upright: e->rect]]; break;
     case kCGSToplevelEventBackingScaleChanged:
@@ -416,6 +425,57 @@ static void toplevel_event(CGSWindow *window, const CGSToplevelEvent *e, void *s
 @end
 
 // ---- the display ----
+// Choosing files: Windows' own dialogs in place of the Mac's panels. A pop-up button that the program added to the panel, such as Safari's file format, comes along.
+@interface NSSavePanel (Backend)
+- (void) _setAcceptedPaths: (NSArray *) paths;
+- (BOOL) _validatePaths: (NSArray *) paths;
+- (NSString *) _nameWithAllowedExtension: (NSString *) name;
+@end
+static NSPopUpButton *choices(NSView *v) {
+    if ([v isKindOfClass: [NSPopUpButton class]]) return (id) v;
+    for (NSView *s in [v subviews]) { NSPopUpButton *b = choices(s); if (b) return b; } return nil;
+}
+static const uint16_t *utf16(NSString *s) { return [s length] ? [[s stringByAppendingString: @"\0"] dataUsingEncoding: NSUTF16LittleEndianStringEncoding].bytes : NULL; }
+static int64_t show_files(NSSavePanel *p, NSWindow *owner) {
+    BOOL open = [p isKindOfClass: [NSOpenPanel class]]; NSOpenPanel *o = open ? (id) p : nil; NSPopUpButton *b = choices([p accessoryView]); NSMutableArray *types = [NSMutableArray array];
+    for (NSString *t in [p allowedFileTypes]) { if ([t rangeOfString: @"."].length) { [types removeAllObjects]; break; } [types addObject: t]; }          // with a dot: a kind that is not an extension, so any file
+    NSString *prompt = [p prompt]; if ([@[@"Open", @"Save"] containsObject: prompt ?: @""]) prompt = nil;                // Windows has its own words for these
+    struct win_files f = {(open ? 0 : FILES_SAVE) | ([o allowsMultipleSelection] ? FILES_MANY : 0) | (open && ![o canChooseFiles] ? FILES_FOLDERS : 0), b ? MAX([b indexOfSelectedItem], 0) : 0, utf16([p message]), utf16(prompt),
+        open ? NULL : utf16([p nameFieldStringValue]), utf16([types componentsJoinedByString: @";"]), b ? utf16([[b itemTitles] componentsJoinedByString: @"\n"]) : NULL, [[p directoryURL] fileSystemRepresentation]};
+    WindowsWindow *w = platform(owner); return W(WIN_FILES, .window = w ? handle(w) : 0, .p = &f);
+}
+static BOOL files_chosen(NSSavePanel *p, int64_t n, NSInteger *code) {          // NO: the dialog is still open
+    NSMutableData *d = [NSMutableData dataWithLength: 1 << 20]; int64_t size = W(WIN_FILES_ANSWER, .a = n, .p = [d mutableBytes], .b = [d length]); if (size < 0) return NO;
+    *code = NSModalResponseCancel; if (!size || size > [d length]) return YES;
+    const char *s = [d bytes], *end = s + size; int choice = atoi(s); NSMutableArray *paths = [NSMutableArray array];
+    for (s += strlen(s) + 1; s < end; s += strlen(s) + 1) { NSString *path = [[NSFileManager defaultManager] stringWithFileSystemRepresentation: s length: strlen(s)]; if (path) [paths addObject: path]; }
+    if (![paths count]) return YES;
+    if (![p isKindOfClass: [NSOpenPanel class]]) {
+        NSString *path = [paths firstObject], *name = [path lastPathComponent], *was = [[p allowedFileTypes] firstObject]; NSPopUpButton *b = choices([p accessoryView]);
+        if (b && choice != [b indexOfSelectedItem] && choice < [b numberOfItems]) {
+            [b selectItemAtIndex: choice]; if ([b action]) [NSApp sendAction: [b action] to: [b target] from: b];
+            if ([was length] && [[name pathExtension] isEqual: was] && ![[p allowedFileTypes] containsObject: was]) name = [name stringByDeletingPathExtension];      // Windows added the old format's
+        }
+        name = [p _nameWithAllowedExtension: name]; [p setNameFieldStringValue: name]; path = [[path stringByDeletingLastPathComponent] stringByAppendingPathComponent: name]; paths = [NSMutableArray arrayWithObject: path];
+    }
+    if (![p _validatePaths: paths]) return YES;
+    [p setDirectory: [[paths firstObject] stringByDeletingLastPathComponent]]; [p _setAcceptedPaths: paths]; *code = NSModalResponseOK; return YES;
+}
+static NSInteger choose_files(NSSavePanel *p) {         // Windows keeps the user's clicks from the owner meanwhile; everything else goes on
+    NSInteger code; int64_t n = show_files(p, [NSApp keyWindow] ?: [NSApp mainWindow]);
+    while (!files_chosen(p, n, &code)) { NSEvent *e = [NSApp nextEventMatchingMask: NSEventMaskAny untilDate: [NSDate dateWithTimeIntervalSinceNow: .05] inMode: NSModalPanelRunLoopMode dequeue: YES]; if (e) [NSApp sendEvent: e]; }
+    return code;
+}
+static void begin_files(NSSavePanel *self, SEL s, NSWindow *owner, void (^handler)(NSModalResponse)) {
+    int64_t n = show_files(self, owner); handler = [handler copy];
+    NSTimer *t = [NSTimer timerWithTimeInterval: .05 repeats: YES block: ^(NSTimer *t) {
+        NSInteger code; if (!files_chosen(self, n, &code)) return;
+        [[self retain] autorelease]; [t invalidate]; if (handler) { handler(code); [handler release]; }
+    }];
+    [[NSRunLoop mainRunLoop] addTimer: t forMode: NSRunLoopCommonModes];
+}
+static void begin_files_alone(NSSavePanel *self, SEL s, void (^handler)(NSModalResponse)) { begin_files(self, s, [NSApp keyWindow] ?: [NSApp mainWindow], handler); }
+
 @implementation WindowsDisplay
 - init {
     if (!(self = [super init])) return nil;
@@ -466,6 +526,7 @@ static CGFloat bar_height(NSUInteger s) { return s & NSWindowStyleMaskTitled && 
 }
 - (NSArray *) orderedWindowNumbers { for (NSValue *v in [_all allValues]) [[v nonretainedObjectValue] windowNumber]; return _CGSOrderedToplevelWindowIDs(); }     // asking for a number registers it
 
+- (void) windowLeaves: d unless: other { if (d && d != other && _focused == d) _focused = nil; }                // it is about to go away
 - (void) windowHoldsFocus: (WindowsWindow *) w {
     id d = [w delegate]; if (_focused) { id old = _focused; _focused = nil; [old platformWindowDeactivated: w checkForAppDeactivation: NO]; }
     w->_receiving = YES; [d platformWindowActivated: w displayIfNeeded: YES]; w->_receiving = NO; _focused = d;
@@ -478,8 +539,15 @@ static CGFloat bar_height(NSUInteger s) { return s & NSWindowStyleMaskTitled && 
 }
 - (void) nativeConnectionFocusMovedToAnotherClient { [NSApp _systemFocusMovedToAnotherClient]; }
 
+// From a second start of Safari.exe: opened like an address on the command line.
+- (void) openAddresses {
+    static uint16_t text[32768]; int64_t n; id d = [NSApp delegate];
+    while ((n = W(WIN_ADDRESS, .p = text, .a = 32768))) if ([d respondsToSelector: @selector(application:openFile:)]) [d application: NSApp openFile: [NSString stringWithCharacters: text length: n]];
+}
 - (void) nativeConnectionEvent: (void *) event {        // the cursor and the tracking areas follow the pointer
-    const struct win_event *e = event; WindowsWindow *w = [self windowForHandle: e->window]; if (!w) return;
+    const struct win_event *e = event; if (e->kind == WE_NOTE) { [[NSNotificationCenter defaultCenter] postNotificationName: @"CiderNoteClicked" object: nil userInfo: @{@"number": @(e->code)}]; return; }
+    if (e->kind == WE_OPEN) { [self performSelector: @selector(openAddresses) withObject: nil afterDelay: 0]; return; }
+    WindowsWindow *w = [self windowForHandle: e->window]; if (!w) return;
     if (e->kind == WE_LEAVE) { [w pointer: CGPointMake(-1, -1) inside: NO]; [[w delegate] platformWindowSetCursorEvent: w]; return; }
     if (e->kind != WE_MOUSE) return;
     [w pointer: CGPointMake(e->wx, e->wy) inside: YES]; if (e->code >= 0) return;
@@ -487,7 +555,8 @@ static CGFloat bar_height(NSUInteger s) { return s & NSWindowStyleMaskTitled && 
 }
 - (BOOL) nativeConnectionWillPostPointerEvent: (CGEventRef) event forXEvent: (void *) from {
     const struct win_event *e = from; NSWindow *d = [[self windowForHandle: e->window] delegate]; if (e->kind != WE_MOUSE) return YES;
-    if (e->code >= 0) { if (e->count) CGEventSetIntegerValueField(event, kCGSMouseEventWindowKeyState, !e->first && [d isKeyWindow] ? 1 : 2); return YES; }
+    // On a Mac the click that brings a window to the front does no more than that, unless its view asks for it. On Windows it also presses what is under it: every click says the window was in front.
+    if (e->code >= 0) { if (e->count) CGEventSetIntegerValueField(event, kCGSMouseEventWindowKeyState, 1); return YES; }
     return e->buttons || !d || [d acceptsMouseMovedEvents];
 }
 - (BOOL) windowNumber: (NSInteger *) number location: (NSPoint *) at hasLocation: (BOOL *) has forPointerEvent: (CGEventRef) e {
@@ -504,7 +573,30 @@ static CGFloat bar_height(NSUInteger s) { return s & NSWindowStyleMaskTitled && 
     *number = [[w delegate] windowNumber]; *at = w ? [w mouseLocationOutsideOfEventStream] : NSZeroPoint; return YES;
 }
 - (NSEvent *) keyEventCreated: (NSEvent *) n fromCGEvent: (CGEventRef) e { return [self applyControlActsAsCommandToKeyEvent: n]; }
+- (BOOL) implementsCustomPanelForClass: (Class) c { return [c isSubclassOfClass: [NSSavePanel class]]; }
+- (int) savePanel: (NSSavePanel *) p runModalForDirectory: (NSString *) d file: (NSString *) f { return choose_files(p); }
+- (int) openPanel: (NSOpenPanel *) p runModalForDirectory: (NSString *) d file: (NSString *) f types: (NSArray *) t { return choose_files(p); }
 @end
+
+// Files are shown in Windows' Explorer. Opening one shows it there as well: whether a program from the internet should start is for the user and Windows to say.
+static BOOL reveal(NSString *path) { return path.length && W(WIN_REVEAL, .p = (void *) [[path stringByStandardizingPath] fileSystemRepresentation]); }
+static void reveal_all(id self, SEL s, NSArray *urls) { for (NSURL *u in urls) if ([u isFileURL] && reveal([u path])) return; }
+static BOOL reveal_in(id self, SEL s, NSString *path, NSString *root) { return reveal([path length] ? path : root); }
+static BOOL open_file(id self, SEL s, NSString *path) { return reveal(path); }
+static void show_note(id self, SEL s, NSString *title, NSString *text, long number) { NSMutableData *d = [NSMutableData data]; [d appendBytes: [title ?: @"" UTF8String] length: strlen([title ?: @"" UTF8String]) + 1]; [d appendBytes: [text ?: @"" UTF8String] length: strlen([text ?: @"" UTF8String]) + 1]; W(WIN_NOTE, .p = [d mutableBytes], .a = number); }      // for compat/notifications.m
+static BOOL open_pdf(id self, SEL s, NSString *path) { return W(WIN_PDF, .p = (void *) [path fileSystemRepresentation]) != 0; }        // for compat/printing.m
+static int find_place(id self, SEL s, double *to, BOOL again) { return (int) W(WIN_PLACE, .a = again, .p = to); }        // for compat/location.m
+static long read_text(id self, SEL s, void *question) { return W(WIN_READ, .p = question); }        // for compat/livetext.m, from any thread
+static BOOL (*old_open_url)(id, SEL, NSURL *);
+static BOOL open_url(id self, SEL s, NSURL *u) { if (W(WIN_WRITE_TO, .p = (void *) ([[u absoluteString] UTF8String] ?: ""))) return YES; return [u isFileURL] ? reveal([u path]) : old_open_url ? old_open_url(self, s, u) : NO; }
+__attribute__((constructor)) static void explorer(void) {
+    class_replaceMethod([NSSavePanel class], @selector(beginSheetModalForWindow:completionHandler:), (IMP) begin_files, "v@:@@"); class_replaceMethod([NSSavePanel class], @selector(beginWithCompletionHandler:), (IMP) begin_files_alone, "v@:@");
+    Class c = objc_getClass("MacWorkspace") ?: [NSWorkspace class]; Method m = class_getInstanceMethod(c, @selector(openURL:)); old_open_url = m ? (void *) method_getImplementation(m) : NULL;
+    class_replaceMethod(c, sel_registerName("_ciderNote:text:number:"), (IMP) show_note, "v@:@@q");
+    class_replaceMethod(c, sel_registerName("_ciderPDF:"), (IMP) open_pdf, "c@:@");
+    class_replaceMethod(c, sel_registerName("_ciderPlace:again:"), (IMP) find_place, "i@:^dc"); class_replaceMethod(c, sel_registerName("_ciderRead:"), (IMP) read_text, "q@:^v"); class_replaceMethod(c, @selector(openURL:), (IMP) open_url, "c@:@"); class_replaceMethod(c, @selector(openFile:), (IMP) open_file, "c@:@");
+    class_replaceMethod(c, @selector(activateFileViewerSelectingURLs:), (IMP) reveal_all, "v@:@"); class_replaceMethod(c, @selector(selectFile:inFileViewerRootedAtPath:), (IMP) reveal_in, "c@:@@");
+}
 
 // Hidden windows could not be brought back without a Dock: "Hide" puts them on the taskbar instead.
 @implementation NSApplication (WindowsHide)

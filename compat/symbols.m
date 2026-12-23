@@ -48,23 +48,23 @@ static NSBezierPath *path(NSString *icon) {  // in a 56 x 56 box, y up
     [cache setObject:p forKey:icon]; return p;
 }
 
-static char symbolKey;
+static char symbolKey, capitalKey;
 static NSImage *(*oldNamed)(id, SEL, NSString *, NSString *, NSImageSymbolConfiguration *);
 static NSImage *named(id self, SEL s, NSString *name, NSString *description, NSImageSymbolConfiguration *c) {
-    NSString *icon = name.length ? iconName(name) : nil;
+    NSString *icon = name.length ? iconName(name) : nil; CGFloat side = [c ?: [NSImageSymbolConfiguration configurationWithScale:NSImageSymbolScaleMedium] _placeholderSide]; NSNumber *capital = @(side * .54);
     if (!icon) {
         NSImage *i = oldNamed(self, s, name, description, c); static NSMutableSet *said; if (!said) said = [NSMutableSet new];
         if (name.length && getenv("SOW_LOG") && ![said containsObject:name]) { [said addObject:name]; fprintf(stderr, "[symbol] %s %s\n", i ? "Darling's" : "missing", name.UTF8String); }
-        return i;
+        if (i) objc_setAssociatedObject(i, &capitalKey, capital, OBJC_ASSOCIATION_RETAIN); return i;
     }
-    NSBezierPath *p = path(icon); NSRect box = p.bounds; CGFloat scale = [c ?: [NSImageSymbolConfiguration configurationWithScale:NSImageSymbolScaleMedium] _placeholderSide] / 56 * 1.1;
+    NSBezierPath *p = path(icon); NSRect box = p.bounds; CGFloat scale = side / 56 * 1.1;
     NSSize size = { ceil(NSWidth(box) * scale) + 1, ceil(NSHeight(box) * scale) + 1 };
     NSImage *i = [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect r) {
         CGFloat fit = MIN((NSWidth(r)) / size.width, NSHeight(r) / size.height) * scale; NSAffineTransform *t = [NSAffineTransform transform];
         [t translateXBy:NSMidX(r) yBy:NSMidY(r)]; [t scaleBy:fit]; [t translateXBy:-NSMidX(box) yBy:-NSMidY(box)];
         [[NSColor blackColor] set]; [[t transformBezierPath:p] fill]; return YES;
     }];
-    [i setTemplate:YES]; i.accessibilityDescription = description; objc_setAssociatedObject(i, &symbolKey, name, OBJC_ASSOCIATION_COPY); return i;
+    [i setTemplate:YES]; i.accessibilityDescription = description; objc_setAssociatedObject(i, &symbolKey, name, OBJC_ASSOCIATION_COPY); objc_setAssociatedObject(i, &capitalKey, capital, OBJC_ASSOCIATION_RETAIN); return i;
 }
 static NSImage *(*oldConfigured)(NSImage *, SEL, NSImageSymbolConfiguration *);
 static NSImage *configured(NSImage *self, SEL s, NSImageSymbolConfiguration *c) {
@@ -74,8 +74,13 @@ static NSImage *configured(NSImage *self, SEL s, NSImageSymbolConfiguration *c) 
 
 @implementation NSImage (Symbols)
 + (NSImage *)imageWithSymbolName:(NSString *)name bundle:(NSBundle *)b variableValue:(double)v {
-    NSImage *i = [[objc_getClass("NSAssetCatalog") catalogForBundle:b ?: [NSBundle mainBundle]] imageNamed:name]; [i setTemplate:YES]; return i;
+    NSImage *i = [[objc_getClass("NSAssetCatalog") catalogForBundle:b ?: [NSBundle mainBundle]] imageNamed:name]; [i setTemplate:YES]; if (i) objc_setAssociatedObject(i, &capitalKey, @9.2, OBJC_ASSOCIATION_RETAIN); return i;
 }
+@end
+// A symbol's middle is that of a capital letter beside it, so the line it stands on is above its lower edge. Rows lined up by their text had each icon, and its check box, at another height.
+@implementation NSImageView (SymbolBaseline)
+- (CGFloat)lastBaselineOffsetFromBottom { NSNumber *capital = self.image ? objc_getAssociatedObject(self.image, &capitalKey) : nil; return capital ? round((self.intrinsicContentSize.height - capital.doubleValue) / 2) : 0; }
+- (CGFloat)firstBaselineOffsetFromTop { CGFloat below = self.lastBaselineOffsetFromBottom; return below ? self.intrinsicContentSize.height - below : 0; }
 @end
 
 __attribute__((constructor)) static void SOWInstallSymbols(void) {

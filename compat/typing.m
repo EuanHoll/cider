@@ -9,9 +9,9 @@
 
 #define TIME(what) do { static int on = -1; if (on < 0) on = getenv("SOW_TIMES") != NULL; if (on) fprintf(stderr, "[time] %.3f %s\n", CACurrentMediaTime(), what); } while (0)
 #define PAUSE 0.5 // seconds without a key; the slow work starts then
-static double lastKey;
+static double lastKey; double SOWLastInput;       // the second one: also clicks (frames.m)
 static void (*old_sendEvent)(NSApplication *, SEL, NSEvent *);
-static void sendEvent(NSApplication *self, SEL s, NSEvent *e) { if (e.type == NSKeyDown) lastKey = CACurrentMediaTime(); BOOL k = e.type == NSKeyDown; if (k) TIME("key"); old_sendEvent(self, s, e); if (k) TIME("key done"); }
+static void sendEvent(NSApplication *self, SEL s, NSEvent *e) { if (e.type == NSKeyDown) lastKey = CACurrentMediaTime(); if (e.type == NSKeyDown || e.type == NSLeftMouseDown || e.type == NSLeftMouseUp || e.type == NSRightMouseDown) SOWLastInput = CACurrentMediaTime(); BOOL k = e.type == NSKeyDown; if (k) TIME("key"); old_sendEvent(self, s, e); if (k) TIME("key done"); }
 static void (*old_flush)(id, SEL); static void flush(id self, SEL s) { TIME("flush"); old_flush(self, s); TIME("flushed"); }
 static double quiet(void) { return CACurrentMediaTime() - lastKey; }
 
@@ -53,8 +53,8 @@ static void SOWUpdateSwiftUI(CFRunLoopObserverRef o, CFRunLoopActivity a, void *
     CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes); CFRelease(t);
 }
 static CFRunLoopObserverRef SOWObserverCreate(CFAllocatorRef m, CFOptionFlags a, Boolean repeats, CFIndex order, CFRunLoopObserverCallBack f, CFRunLoopObserverContext *c) {
-    Dl_info i;
-    if (!updateSwiftUI && a == (kCFRunLoopBeforeWaiting | kCFRunLoopExit) && pthread_main_np() && dladdr(__builtin_return_address(0), &i) && strstr(i.dli_fname, "/SwiftUI")) { updateSwiftUI = f; f = SOWUpdateSwiftUI; }
+    Dl_info i; static const void *other; const void *from = __builtin_return_address(0);    // other: it was not SwiftUI; pages make these all the time, and looking up a caller is slow
+    if (!updateSwiftUI && from != other && a == (kCFRunLoopBeforeWaiting | kCFRunLoopExit) && pthread_main_np() && dladdr(from, &i)) { if (strstr(i.dli_fname, "/SwiftUI")) { updateSwiftUI = f; f = SOWUpdateSwiftUI; } else other = from; }
     return CFRunLoopObserverCreate(m, a, repeats, order, f, c);
 }
 __attribute__((used, section("__DATA,__interpose"))) static struct { const void *a, *b; } SOWObserver = {(const void *)SOWObserverCreate, (const void *)CFRunLoopObserverCreate};

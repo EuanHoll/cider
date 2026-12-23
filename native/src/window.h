@@ -21,6 +21,7 @@ enum {                      // what each takes from win_call -> its result
     WIN_FOCUS,
     WIN_MINIMIZE,           // a: 1 or 0
     WIN_FULLSCREEN,         // a: 1 or 0
+    WIN_ZOOM,               // Windows' maximise, or back to the size before -> 0: not this window
     WIN_LIMITS,             // rect: smallest width and height (x, y), largest (w, h); 0: none
     WIN_ALPHA,              // rect.x: 0 to 1
     WIN_TITLE,              // p: UTF-16, a: its length
@@ -34,16 +35,29 @@ enum {                      // what each takes from win_call -> its result
     WIN_KEYS,               // p: 32 bytes, a bit for each Mac key code that is down
     WIN_STACK,              // p: uint64_t[a], the shown windows from front to back -> how many
     WIN_BEEP,
-    WIN_COPY,               // p: UTF-16, a: its length: the clipboard's new text
-    WIN_PASTE,              // p: UTF-16, a: room -> the length of the clipboard's text
+    WIN_COPY,               // p: win_clip[CLIP_KINDS]: the clipboard's new contents
+    WIN_PASTE,              // b: a CLIP_ kind, p: where to, a: room -> the size of the clipboard's contents of that kind
     WIN_CHARACTER,          // a: Mac key code, b: 1 shift, 2 caps lock, 4 option -> what the key types; bit 31: a dead key
-    WIN_CLIPBOARD,          // -> a number that changes with the clipboard
+    WIN_CLIPBOARD,          // -> a number that changes with the clipboard; a = 1: a bit for each CLIP_ kind that it has
     WIN_STRIP,              // a: a window without a title that becomes this window's menu strip, above what the Mac calls the window, or 0; rect.h: its height,
                             // rect.w: how far its menus reach, the rest moves the window
-    WIN_SURFACE,            // -> a surface: a part of the window that OpenGL draws (src/gl.cpp), in front of the window's own picture
+    WIN_ADDRESS,            // p: UTF-16, a: room: the next address from WE_OPEN -> its length, 0: none
+    WIN_REVEAL,             // p: a file's Mac path, UTF-8: Windows' Explorer shows it in its folder
+    WIN_WRITE_TO,           // p: a mailto: or tel: address, UTF-8: opens the program that Windows has for it
+    WIN_PDF,                // p: a .pdf file's Mac path, UTF-8: opens it in the program that Windows has for them
+    WIN_NOTE,               // p: "title\0text", UTF-8, a: a number: Windows shows a notification; WE_NOTE when it is clicked
+    WIN_PLACE,              // p: where to: latitude, longitude, metres (doubles), a: 1 to look again -> 0: still looking, 1: found, 2: Windows does not say
+    WIN_READ,               // p: win_read: the text in a picture -> how many bytes of out are used, -1: Windows cannot read; takes a while
+    WIN_FILES,              // window: it belongs to, p: win_files: opens Windows' dialog for choosing files -> its number
+    WIN_FILES_ANSWER,       // a: the number, p: where to, b: room -> -1: still open, 0: cancelled, else a length: "the choice's number\0path\0path\0", UTF-8
+    WIN_SURFACE,            // (from here on: src/gl.cpp) -> a surface: a part of the window that OpenGL draws (src/gl.cpp), in front of the window's own picture
     WIN_SURFACE_SET,        // window: the surface, rect: its place, p: win_rect, the part that shows, all in the window's pixels; a: SURFACE_ flags
     WIN_SURFACE_FRONT,      // window: the surface, in front of the window's others
     WIN_SURFACE_FREE,       // window: the surface
+    WIN_CLOCK,              // p: double[2]: when the screen was refreshed last, in seconds of mach_absolute_time, and the time between refreshes -> 0: unknown
+    WIN_DUE,                // rect.x: when the next picture that this thread draws belongs in the window (in the same time)
+                            // -> a second plus how much later than that the latest picture since the last call was ready, in nanoseconds, 0: there was none
+    WIN_LOCK,               // p: win_lock, a: 1: locks bytes so that only this Windows user can read them, 0: opens them again -> how many bytes of out are used, -1: no
 };
 enum {                      // style
     WS_MAC_TITLED = 1, WS_MAC_CLOSE = 2, WS_MAC_MINIMIZE = 4, WS_MAC_RESIZE = 8,
@@ -54,6 +68,14 @@ enum {                      // style
     WS_MAC_MENU = 2048,     // clicks elsewhere have to reach it
 };
 enum { SURFACE_VISIBLE = 1, SURFACE_OPAQUE = 2 };       // opaque: whatever the alpha of its pixels
+enum { CLIP_TEXT, CLIP_HTML, CLIP_PICTURE, CLIP_KINDS };  // UTF-16; UTF-8; a picture file: from the Mac PNG or TIFF, from Windows PNG
+enum { FILES_SAVE = 1, FILES_MANY = 2, FILES_FOLDERS = 4 };
+struct win_files { int64_t flags, choice; const uint16_t *title, *button, *name, *types, *choices; const char *folder; };   // zero-ended or NULL; types: "jpg;png"; choices: a list below, one on each line
+enum { READ_LINE, READ_WRAPPED, READ_WORD };            // a line, one that continues the sentence of the line above, a word of the line before it
+struct win_lock { const void *in; int64_t size; void *out; int64_t room; };
+struct win_read { const void *pixels; int64_t width, height, row; void *out; int64_t room; };     // premultiplied BGRA, the highest row first; out: win_read_items
+struct win_read_item { float corners[8]; int32_t kind, length; };     // x, y from the top left one clockwise, 0 to 1 in the picture; then the text, UTF-16, filled up to 8 bytes
+struct win_clip { const void *data; int64_t size; };    // size: in bytes, 0: not this kind
 struct win_screen { struct win_rect frame, work; double scale, hz; uint32_t id, width, height; uint16_t name[64]; };
 struct win_info { struct win_rect frame; double scale; int32_t visible, minimized, maximized, fullscreen, focused; };
 
@@ -71,6 +93,8 @@ enum {                      // event kinds
     WE_FLAGS,               // code: the modifier key
     WE_TEXT,                // text from an input method
     WE_SCREENS, WE_LAYOUT, WE_CLIPBOARD,     // the monitors, the keyboard layout or the clipboard changed
+    WE_NOTE,                // code: the number of a notification (WIN_NOTE) that was clicked
+    WE_OPEN,                // another program hands over an address (WIN_ADDRESS)
 };
 struct win_event {
     uint32_t kind; int32_t code, count; uint32_t flags;     // flags: CGEventFlags
@@ -78,7 +102,13 @@ struct win_event {
     uint32_t buttons, first;                                // pressed buttons; first: this click activated the window
     uint16_t text[16], plain[4];
 };
+enum { WM_COPYDATA_ADDRESS = 0x72646461 };              // dwData of the WM_COPYDATA that hands one over, in UTF-16, to any of the windows
 #ifdef __cplusplus                                      // for gl.cpp, from any thread
 bool surface_size(uint64_t surface, int &width, int &height);
-void surface_show(uint64_t surface, int width, int height, const uint32_t *pixels, bool opaque);       // premultiplied BGRA, the lowest row first
+int64_t surface_cost();                                 // how many nanoseconds surface_show and the painting after it take
+#include <vector>
+struct FilmHole { uint32_t process, film; RECT place, clip; };       // where a protected film shows through (film.cpp): ciderfilm's process, the film's id << 8 | its surface's number; the film's place and the part of it that shows
+void surface_show(uint64_t surface, int width, int height, const uint32_t *pixels, bool opaque, const std::vector<FilmHole> &holes);       // premultiplied BGRA, the lowest row first; holes: from the top left
+void film_paint(HWND h, const std::vector<FilmHole> &holes, const uint32_t *bits, int width, int height, RECT changed, int top);       // in the picture's pixels; it starts at this height of the window
+void film_forget(HWND h);
 #endif

@@ -6,17 +6,26 @@
 #include "window.h"
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <thread>
+#include <objbase.h>
+#include <wincrypt.h>
+#include <wincodec.h>
 #include <windowsx.h>
 #include <math.h>
 #pragma comment(lib, "user32")
 #pragma comment(lib, "gdi32")
 #pragma comment(lib, "dwmapi")
 #pragma comment(lib, "shell32")
+#pragma comment(lib, "ole32")
+#pragma comment(lib, "windowscodecs")
+#pragma comment(lib, "crypt32")
 #pragma comment(lib, "delayimp")
 
 namespace {
-struct Surface { struct Win *window; RECT place{}, clip{}; bool visible = false, opaque = false; int width = 0, height = 0; std::vector<u32> pixels; };      // pixels: what OpenGL drew last, upside down
+struct Surface { struct Win *window; RECT place{}, clip{}; bool visible = false, opaque = false; int width = 0, height = 0; std::vector<u32> pixels; std::vector<FilmHole> films; };      // pixels: what OpenGL drew last, upside down; films: holes in it
 struct Win {
+    bool pulled_out = false; POINT pull_from{};       // maximised, and its bar is held
     std::vector<Surface *> surfaces; std::vector<u32> own;                         // from back to front; own: the window's picture without them, when there are any
     HWND h; int style = 0; win_rect frame{}; double scale = 1; RECT px{};          // px: the client area on the screen, which `frame` stands for
     double limits[4]{}, alpha = 1, bar = 0; win_rect buttons[3]{};
@@ -24,11 +33,11 @@ struct Win {
     bool wanted = false, want_focus = false, setting = false, quiet = false, minimized = false, full = false, sizing = false, moving = false, looping = false, tracking = false, activating = false;
     Win *strip = nullptr, *above = nullptr; double strip_height = 0, menus = 0;    // the menu strip at the top of this window; above: this is the strip of that window
     int out = 0; bool pulled = false, hot = false;                                              // how far a hidden strip is out, in pixels; the pointer keeps it out
-    WINDOWPLACEMENT before{}; HICON icon = 0; HANDLE painted = CreateEventW(0, 0, 0, 0);
+    WINDOWPLACEMENT before{}; HICON icon = 0;
 };
 struct Monitor { HMONITOR h; RECT px, work; double x, y, scale, hz; u32 id; wchar_t name[64]; };
 Lock windows_lock, queue_lock;                          // the pixels and the list; the events
-std::map<HWND, Win *> windows; std::map<u64, Surface *> surfaces; std::deque<win_event> queue; FileP signal_file;
+std::map<HWND, Win *> windows; std::map<u64, Surface *> surfaces; std::deque<win_event> queue; std::deque<std::wstring> addresses; FileP signal_file;
 std::vector<Monitor> monitors; HWND control = 0; bool background = false, strips_hide = true;     // strips_hide: a menu strip comes out when the pointer rests on the handle at the window's top. background: tests; no window takes the user's focus
 HCURSOR cursor = 0; HWND focused = 0, capture = 0; POINT last_move{INT_MIN}; HWND last_window = 0;
 u32 held = 0;                                           // modifier keys that are down (their CGEventFlags device bits)
@@ -38,10 +47,8 @@ enum { M_CALL = WM_APP, M_SHOW };
 void post(win_event e) {
     std::lock_guard g(queue_lock);
     auto same = [&](win_event &l) { return l.kind == e.kind && l.window == e.window; };
-    if (!queue.empty() && same(queue.back()) && (e.kind == WE_PAINT || e.kind == WE_FRAME || e.kind == WE_MOUSE && e.code < 0 && queue.back().code < 0 && queue.back().buttons == e.buttons)) {
-        if (e.kind == WE_FRAME) e.code |= queue.back().code;
-        queue.back() = e; return;
-    }
+    if (!queue.empty() && same(queue.back()) && (e.kind == WE_PAINT || e.kind == WE_MOUSE && e.code < 0 && queue.back().code < 0 && queue.back().buttons == e.buttons)) { queue.back() = e; return; }
+    if (e.kind == WE_FRAME) for (auto l = queue.rbegin(); l != queue.rend() && l->kind == WE_FRAME; ++l) if (same(*l)) { e.code |= l->code; *l = e; return; }      // a window and its strip move in turns
     queue.push_back(e); IoLock io; signal_file->count = 1; io_ready(*signal_file);
 }
 u32 flags() {                                           // CGEventFlags, with the device bits
@@ -122,11 +129,13 @@ void read_frame(Win *w) {                               // after Windows moved o
     w->px = r; w->frame = f; if (!w->setting) post(event(WE_FRAME, w, size));
     place_strip(w);
 }
+bool fills(win_rect f) {                                // all of a monitor but the taskbar's part
+    auto &m = monitor_of(f); win_rect work = to_points(m, m.work); auto near_ = [](double a, double b) { return fabs(a - b) < 1; };
+    return near_(f.x, work.x) && near_(f.y, work.y) && near_(f.w, work.w) && near_(f.h, work.h);
+}
 void set_frame(Win *w, win_rect f) {
     if (w->above) return;
-    auto &m = monitor_of(f); w->setting = true; w->frame = f;
-    win_rect work = to_points(m, m.work); auto near_ = [](double a, double b) { return fabs(a - b) < 1; };
-    bool fill = near_(f.x, work.x) && near_(f.y, work.y) && near_(f.w, work.w) && near_(f.h, work.h);
+    auto &m = monitor_of(f); w->setting = true; w->frame = f; bool fill = fills(f);
     if (!w->full && !IsZoomed(w->h) == fill && IsWindowVisible(w->h) && (w->style & WS_MAC_RESIZE)) {
         // The Mac's zoomed frame is Windows' maximised window: snapping, restoring and the taskbar then work as for other programs.
         w->quiet = GetForegroundWindow() != w->h; ShowWindow(w->h, fill ? SW_MAXIMIZE : SW_SHOWNOACTIVATE); w->quiet = false;
@@ -169,7 +178,13 @@ void focus(Win *w) {
 }
 void show(Win *w) {                                     // once there is something to see
     KillTimer(w->h, 1); if (!w->wanted) return;
-    if (!IsWindowVisible(w->h)) { ShowWindow(w->h, SW_SHOWNA); if (background) SetWindowPos(w->h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+    if (!IsWindowVisible(w->h)) {
+        if (win_rect f = w->frame; !w->full && w->style & WS_MAC_RESIZE && w->style & WS_MAC_TITLED && !w->above && fills(f)) {      // it was maximised when the program ended: so again, with a smaller size to go back to
+            win_rect less = {0, 0, std::min(1200.0, f.w * .8), std::min(900.0, f.h * .8)}; less.x = f.x + (f.w - less.w) / 2; less.y = f.y + (f.h - less.h) / 2; w->setting = true; set_frame(w, less); w->setting = true;
+            w->quiet = true; ShowWindow(w->h, SW_MAXIMIZE); w->quiet = false; w->setting = false; read_frame(w);
+        } else ShowWindow(w->h, SW_SHOWNA);
+        if (background) SetWindowPos(w->h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     if (w->want_focus) { w->want_focus = false; focus(w); }
 }
 // A hidden strip leaves a small handle in the middle of the window's top. Resting there pulls it out, which moves the window's picture down, as a
@@ -219,6 +234,14 @@ void set_full(Win *w, bool on) {
     if (on) { RECT r = monitor(MonitorFromWindow(w->h, MONITOR_DEFAULTTONEAREST)).px; SetWindowPos(w->h, 0, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED); }
     else SetWindowPlacement(w->h, &w->before);
     read_frame(w); post(event(WE_FULLSCREEN, w, on));
+}
+// A maximised window that is pulled by its bar gets its size back under the pointer, at the same part of its width, and goes on from there.
+void pull_out(Win *w, POINT at) {
+    w->pulled_out = false; ReleaseCapture(); RECT z, n; GetWindowRect(w->h, &z); WINDOWPLACEMENT p{sizeof p}; GetWindowPlacement(w->h, &p); n = p.rcNormalPosition; LONG wide = n.right - n.left, high = n.bottom - n.top;
+    LONG left = at.x - (LONG)((i64)(at.x - z.left) * wide / std::max(1l, z.right - z.left)), top = at.y - std::min(at.y - client_on_screen(w).top, high - 1);
+    p.showCmd = SW_SHOWNOACTIVATE; p.rcNormalPosition = {left, top, left + wide, top + high}; w->quiet = GetForegroundWindow() != w->h; SetWindowPlacement(w->h, &p); w->quiet = false;
+    SetWindowPos(w->h, 0, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);      // the placement does not count the taskbar's part
+    w->looping = true; PostMessageW(w->h, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
 }
 
 // ---- the mouse ----
@@ -304,22 +327,33 @@ bool key(Win *w, MSG &m) {                              // false: Windows' busin
 }
 
 // ---- messages ----
-void wait_for_paint(Win *w) {                           // while resizing: the new size is on the screen before the frame moves on
-    ResetEvent(w->painted);
-    for (u64 end = GetTickCount64() + 50, now; (now = GetTickCount64()) < end;) {
-        if (MsgWaitForMultipleObjectsEx(1, &w->painted, (DWORD)(end - now), QS_SENDMESSAGE, 0) != WAIT_OBJECT_0 + 1) break;
-        MSG m; PeekMessageW(&m, 0, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);       // the Mac side may need this thread to draw
-    }
+// While the user pulls an edge the window follows the mouse at each refresh, whatever Safari does: its next picture may take a tenth of a second. Until
+// then the last one stays at the top left, and what is new beside it gets the colour that most of its edge has. A step comes right after a refresh, so
+// that Windows never shows the new size without its picture.
+void wait_for_refresh() {
+    DWM_TIMING_INFO i{}; i.cbSize = sizeof i; if (DwmGetCompositionTimingInfo(0, &i) || !i.qpcRefreshPeriod) return; LARGE_INTEGER f, q, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&q);
+    i64 since = (q.QuadPart - (i64)i.qpcVBlank) % (i64)i.qpcRefreshPeriod; if (since < 0) since += i.qpcRefreshPeriod;
+    static HANDLE timer = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS); t.QuadPart = -(((i64)i.qpcRefreshPeriod - since) * 10000000 / f.QuadPart + 2000); SetWaitableTimer(timer, &t, 0, 0, 0, FALSE);
+    while (MsgWaitForMultipleObjectsEx(1, &timer, 50, QS_SENDMESSAGE, 0) == WAIT_OBJECT_0 + 1) { MSG m; PeekMessageW(&m, 0, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE); }        // the Mac side's calls are answered meanwhile
 }
+u32 most(const u32 *p, size_t step, int n) {            // the colour that most of these have, if any has
+    u32 c = n > 0 ? *p : 0; for (int i = 0, k = 0; i < n; i++, p += step) if (*p == c) k++; else if (!k) c = *p, k = 1; else k--; return c;
+}
+void fill(HDC dc, RECT r, u32 c) { if (IsRectEmpty(&r)) return; HBRUSH b = CreateSolidBrush(RGB(c >> 16 & 255, c >> 8 & 255, c & 255)); FillRect(dc, &r, b); DeleteObject(b); }
+std::atomic<u64> showing; std::atomic<i64> cost = 1000000;      // when the surface that is about to be painted came; how long that takes
 void paint(Win *w) {
     PAINTSTRUCT ps; HDC dc = BeginPaint(w->h, &ps); RECT r; GetClientRect(w->h, &r); std::lock_guard g(windows_lock); SetViewportOrgEx(dc, 0, strip(w), 0); r.bottom -= strip(w);
     if (w->bits) {
         if (has_handle(w)) paint_handle(w, dc);
-        BitBlt(dc, 0, 0, w->width, w->height, w->dc, 0, 0, SRCCOPY);
-        if (r.right > w->width || r.bottom > w->height) {   // not drawn at this size yet
-            u32 c = w->bits[(size_t)w->width * w->height - 1]; HBRUSH b = CreateSolidBrush(RGB(c >> 16 & 255, c >> 8 & 255, c & 255)); RECT right = {w->width, 0, r.right, r.bottom}, bottom = {0, w->height, r.right, r.bottom};
-            FillRect(dc, &right, b); FillRect(dc, &bottom, b); DeleteObject(b);
+        BitBlt(dc, 0, 0, w->width, w->height, w->dc, 0, 0, SRCCOPY); GdiFlush(); if (u64 t = showing.exchange(0)) cost = cost + (std::min<i64>(clock_ns(1) - t, 5000000) - cost) / 8; 
+        if (int s[6] = {(int)r.right, (int)r.bottom, w->width, w->height}; true) { for (Surface *f : w->surfaces) if (f->visible && f->width * f->height > s[4] * s[5]) s[4] = f->width, s[5] = f->height; profile_film((u64)w->h, w->bits, w->width, w->height, s); }
+        if (int bar = std::min((int)lround(w->bar * w->scale), w->height); r.right > w->width) {       // not drawn at this size yet
+            if (bar) StretchBlt(dc, w->width, 0, r.right - w->width, bar, w->dc, w->width - 1, 0, 1, bar, SRCCOPY);
+            fill(dc, {w->width, bar, r.right, w->height}, most(w->bits + (size_t)bar * w->width + w->width - 1, w->width, w->height - bar));
         }
+        if (r.bottom > w->height) fill(dc, {0, w->height, r.right, r.bottom}, most(w->bits + (size_t)(w->height - 1) * w->width, 1, w->width));
+        std::vector<FilmHole> holes; for (Surface *f : w->surfaces) if (f->visible) for (FilmHole x : f->films) { OffsetRect(&x.place, f->place.left, f->place.top); OffsetRect(&x.clip, f->place.left, f->place.top); IntersectRect(&x.clip, &x.clip, &f->clip); holes.push_back(x); }
+        RECT changed = ps.rcPaint; OffsetRect(&changed, 0, -strip(w)); film_paint(w->h, holes, w->bits, w->width, w->height, changed, strip(w));
     }
     EndPaint(w->h, &ps);
 }
@@ -328,6 +362,7 @@ LRESULT CALLBACK procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     POINT at = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, screen = at; if (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST && m != WM_MOUSEWHEEL && m != WM_MOUSEHWHEEL) ClientToScreen(h, &screen);
     if (background && (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST || m >= WM_NCMOUSEMOVE && m <= WM_NCXBUTTONDBLCLK || m >= WM_KEYFIRST && m <= WM_KEYLAST)) {      // a test's window ignores the user
         INPUT_MESSAGE_SOURCE s{}; if (GetCurrentInputMessageSource(&s) && s.deviceType != IMDT_UNAVAILABLE) return 0;
+        POINT p; if (m == WM_MOUSEMOVE && GetCursorPos(&p) && p.x == screen.x && p.y == screen.y) return 0;       // Windows makes these itself when a window changes under the user's pointer, without a source
     }
     switch (m) {
     case WM_NCCALCSIZE: {
@@ -345,7 +380,7 @@ LRESULT CALLBACK procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_WINDOWPOSCHANGED: {
         bool min = IsIconic(h); if (min != w->minimized) { w->minimized = min; post(event(WE_MINIMIZED, w, min)); }
         SIZE old = {w->px.right - w->px.left, w->px.bottom - w->px.top}; read_frame(w);
-        if (!min && (w->px.right - w->px.left != old.cx || w->px.bottom - w->px.top != old.cy)) { if (w->looping) wait_for_paint(w); RedrawWindow(h, 0, 0, RDW_INVALIDATE | RDW_UPDATENOW); }        // now, not with a later message: nothing black at the new edges
+        if (!min && (w->px.right - w->px.left != old.cx || w->px.bottom - w->px.top != old.cy)) { RedrawWindow(h, 0, 0, RDW_INVALIDATE | RDW_UPDATENOW); if (w->looping) wait_for_refresh(); }        // now, not with a later message: nothing black at the new edges
         return 0;
     }
     case WM_DPICHANGED: {
@@ -388,11 +423,12 @@ LRESULT CALLBACK procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         break;
     case WM_NCMOUSELEAVE: case WM_MOUSELEAVE: w->tracking = false; watch_strip(w, true); post(event(WE_LEAVE, w)); return 0;
     case WM_MOUSEMOVE:
+        if (w->pulled_out) { if (!(wp & MK_LBUTTON)) w->pulled_out = false, ReleaseCapture(); else if (abs(screen.x - w->pull_from.x) > GetSystemMetrics(SM_CXDRAG) || abs(screen.y - w->pull_from.y) > GetSystemMetrics(SM_CYDRAG)) pull_out(w, screen); return 0; }
         if (!w->tracking) { TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0}; w->tracking = background || TrackMouseEvent(&t); }
         if (h == last_window && !memcmp(&last_move, &screen, sizeof screen)) return 0;
         last_window = h; last_move = screen; watch_strip(w); read_modifiers(w); mouse(w, screen, -1, 0); return 0;
     case WM_LBUTTONDOWN: if (background && !(w->style & (WS_MAC_POPUP | WS_MAC_TOOL)) && !w->above) focus(w); [[fallthrough]];     // Windows itself does this for the user's clicks
-    case WM_LBUTTONDBLCLK: case WM_LBUTTONUP: read_modifiers(w); mouse_button(w, screen, 0, m != WM_LBUTTONUP); return 0;
+    case WM_LBUTTONDBLCLK: case WM_LBUTTONUP: if (w->pulled_out && m == WM_LBUTTONUP) { w->pulled_out = false; ReleaseCapture(); return 0; } read_modifiers(w); mouse_button(w, screen, 0, m != WM_LBUTTONUP); return 0;
     case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: case WM_RBUTTONUP: read_modifiers(w); mouse_button(w, screen, 1, m != WM_RBUTTONUP); return 0;
     case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: case WM_MBUTTONUP: read_modifiers(w); mouse_button(w, screen, 2, m != WM_MBUTTONUP); return 0;
     case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK: case WM_XBUTTONUP: read_modifiers(w); mouse_button(w, screen, 2 + HIWORD(wp), m != WM_XBUTTONUP); return TRUE;
@@ -409,6 +445,10 @@ LRESULT CALLBACK procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (IS_LOW_SURROGATE(wp)) e.text[0] = high, e.text[1] = (u16)wp; else e.text[0] = (u16)wp; post(e); return 0;
     }
     case WM_SYSCHAR: return 0;
+    case WM_COPYDATA: {
+        auto &d = *(COPYDATASTRUCT *)lp; if (d.dwData != WM_COPYDATA_ADDRESS || d.cbData > 65536) return FALSE;
+        { std::lock_guard g(queue_lock); addresses.emplace_back((wchar_t *)d.lpData, d.cbData / 2); } post(event(WE_OPEN)); return TRUE;
+    }
     case WM_INPUTLANGCHANGE: post(event(WE_LAYOUT)); break;
     }
     return DefWindowProcW(h, m, wp, lp);
@@ -416,8 +456,8 @@ LRESULT CALLBACK procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 
 // ---- the Mac side's calls, on the windows' thread ----
 HCURSOR make_cursor(const win_call &c) {
-    static const wchar_t *const shapes[] = {IDC_ARROW, IDC_IBEAM, IDC_IBEAM, IDC_CROSS, IDC_SIZEALL, IDC_HAND, IDC_HAND, IDC_CROSS, IDC_CROSS, IDC_SIZENS, IDC_SIZENS, IDC_SIZEWE, IDC_SIZEWE, IDC_SIZEWE, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZENESW, IDC_WAIT};
-    if (c.a >= 0) return LoadCursorW(0, shapes[c.a < 22 ? c.a : 0]);
+    static const wchar_t *const shapes[] = {IDC_ARROW, IDC_IBEAM, IDC_IBEAM, IDC_CROSS, IDC_SIZEALL, IDC_HAND, IDC_HAND, IDC_CROSS, IDC_CROSS, IDC_SIZENS, IDC_SIZENS, IDC_SIZEWE, IDC_SIZEWE, IDC_SIZEWE, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZENESW, IDC_WAIT, IDC_HELP, IDC_APPSTARTING, IDC_NO};
+    if (c.a >= 0) return LoadCursorW(0, shapes[c.a < 25 ? c.a : 0]);
     if (c.a == -1 || !c.p) return 0;
     int w = (int)c.b, h = (int)(c.b >> 32); HBITMAP color = CreateBitmap(w, h, 1, 32, c.p), mask = CreateBitmap(w, h, 1, 1, 0); ICONINFO i = {FALSE, (DWORD)c.rect.x, (DWORD)c.rect.y, mask, color};
     HCURSOR r = CreateIconIndirect(&i); DeleteObject(color); DeleteObject(mask); return r;
@@ -425,19 +465,55 @@ HCURSOR make_cursor(const win_call &c) {
 bool private_clipboard() {                              // a test on the user's desktop leaves the user's clipboard alone and has one of its own
     static int is = -1; if (is < 0) { USEROBJECTFLAGS f{}; is = background && (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &f, sizeof f, 0) || f.dwFlags & WSF_VISIBLE); } return is;
 }
+// Pictures: Windows' own codecs (WIC) turn a Mac picture file into PNG and a bitmap, and a bitmap into PNG.
+template <class T> struct Com { T *p = nullptr; ~Com() { if (p) p->Release(); } T **operator&() { return &p; } T *operator->() { return p; } operator T *() { return p; } };
+IWICImagingFactory *codecs() { static IWICImagingFactory *f; if (!f) { CoInitializeEx(0, COINIT_APARTMENTTHREADED); CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)); } return f; }
+std::string to_png(IWICBitmapSource *picture) {
+    Com<IStream> out; Com<IWICBitmapEncoder> e; Com<IWICBitmapFrameEncode> f; HGLOBAL g; std::string r; if (FAILED(CreateStreamOnHGlobal(0, TRUE, &out))) return r;
+    if (FAILED(codecs()->CreateEncoder(GUID_ContainerFormatPng, 0, &e)) || FAILED(e->Initialize(out, WICBitmapEncoderNoCache)) || FAILED(e->CreateNewFrame(&f, 0)) || FAILED(f->Initialize(0)) ||
+        FAILED(f->WriteSource(picture, 0)) || FAILED(f->Commit()) || FAILED(e->Commit()) || FAILED(GetHGlobalFromStream(out, &g))) return r;
+    STATSTG s; out->Stat(&s, STATFLAG_NONAME); r.assign((char *)GlobalLock(g), s.cbSize.QuadPart); GlobalUnlock(g); return r;
+}
+bool read_picture(const std::string &file, std::string &png, std::string &dib) {      // dib: for CF_DIB, on white, as programs that read that one do not know transparency
+    Com<IWICStream> in; Com<IWICBitmapDecoder> d; Com<IWICBitmapFrameDecode> f; Com<IWICFormatConverter> c; UINT w, h;
+    if (!codecs() || FAILED(codecs()->CreateStream(&in)) || FAILED(in->InitializeFromMemory((BYTE *)file.data(), (DWORD)file.size())) || FAILED(codecs()->CreateDecoderFromStream(in, 0, WICDecodeMetadataCacheOnDemand, &d)) || FAILED(d->GetFrame(0, &f)) ||
+        FAILED(codecs()->CreateFormatConverter(&c)) || FAILED(c->Initialize(f, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, 0, 0, WICBitmapPaletteTypeCustom)) || FAILED(c->GetSize(&w, &h)) || (u64)w * h > 1 << 28) return false;
+    png = file.compare(0, 4, "\x89PNG") ? to_png(f) : file; size_t row = (size_t)w * 4; std::string from(row * h, 0); if (FAILED(c->CopyPixels(0, (UINT)row, (UINT)from.size(), (BYTE *)from.data()))) return false;
+    BITMAPINFOHEADER head{sizeof head, (LONG)w, (LONG)h, 1, 32, BI_RGB}; dib.assign((char *)&head, sizeof head); dib.resize(sizeof head + from.size());
+    for (UINT y = 0; y < h; y++) { u32 *a = (u32 *)&from[(h - 1 - y) * row], *b = (u32 *)&dib[sizeof head + y * row]; for (UINT x = 0; x < w; x++) b[x] = (a[x] & 0xffffff) + 0x10101 * (255 - (a[x] >> 24)); }
+    return !png.empty();
+}
+// Windows' "HTML Format" has the places of the copied part in front, counted in bytes.
+std::string html_format(const std::string &html) {
+    static const char head[] = "Version:0.9\r\nStartHTML:%010zu\r\nEndHTML:%010zu\r\nStartFragment:%010zu\r\nEndFragment:%010zu\r\n", before[] = "<html><body><!--StartFragment-->", after[] = "<!--EndFragment--></body></html>";
+    char h[256]; size_t n = snprintf(h, sizeof h, head, (size_t)0, (size_t)0, (size_t)0, (size_t)0), a = n + sizeof before - 1, b = a + html.size(); snprintf(h, sizeof h, head, n, b + sizeof after - 1, a, b); return h + (before + html) + after;
+}
+std::string html_part(const std::string &s) {
+    auto number = [&](const char *name) { size_t i = s.find(name); return i == s.npos ? s.npos : (size_t)strtoull(s.c_str() + i + strlen(name), 0, 10); }; size_t a = number("StartFragment:"), b = number("EndFragment:");
+    return a < b && b <= s.size() ? "<meta charset=\"utf-8\">" + s.substr(a, b - a) : "";
+}
 i64 clipboard(int op, win_call &c) {
-    if (private_clipboard()) {
-        static std::wstring text; static i64 changes = 1;
-        if (op == WIN_CLIPBOARD) return changes; if (op == WIN_COPY) { text.assign((wchar_t *)c.p, c.a); return ++changes; }
-        if (c.p) memcpy(c.p, text.data(), std::min((i64)text.size(), c.a) * 2); return text.size();
-    }
-    if (op == WIN_CLIPBOARD) return GetClipboardSequenceNumber();
-    for (int i = 0; !OpenClipboard(control); i++) { if (i == 5) return 0; Sleep(5); }
-    i64 r = 0;
+    static const UINT html = RegisterClipboardFormatW(L"HTML Format"), png = RegisterClipboardFormatW(L"PNG"); static std::string own[CLIP_KINDS]; static i64 changes = 1; bool apart = private_clipboard();
+    auto give = [&](const std::string &s) { if (c.p) memcpy(c.p, s.data(), std::min((i64)s.size(), c.a)); return (i64)s.size(); };
+    if (op == WIN_CLIPBOARD && apart) { int kinds = 0; for (int i = 0; i < CLIP_KINDS; i++) kinds |= !own[i].empty() << i; return c.a ? kinds : changes; }
+    if (op == WIN_CLIPBOARD) return c.a ? !!IsClipboardFormatAvailable(CF_UNICODETEXT) << CLIP_TEXT | !!IsClipboardFormatAvailable(html) << CLIP_HTML | (IsClipboardFormatAvailable(png) || IsClipboardFormatAvailable(CF_BITMAP)) << CLIP_PICTURE : GetClipboardSequenceNumber();
     if (op == WIN_COPY) {
-        EmptyClipboard(); HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (c.a + 1) * 2); u16 *t = (u16 *)GlobalLock(g); memcpy(t, c.p, c.a * 2); t[c.a] = 0; GlobalUnlock(g); r = SetClipboardData(CF_UNICODETEXT, g) != 0;
-    } else if (HANDLE g = GetClipboardData(CF_UNICODETEXT)) { wchar_t *t = (wchar_t *)GlobalLock(g); r = wcslen(t); if (c.p) memcpy(c.p, t, std::min(r, c.a) * 2); GlobalUnlock(g); }
-    CloseClipboard(); return r;
+        std::string s[CLIP_KINDS], dib; for (int i = 0; i < CLIP_KINDS; i++) if (auto &p = ((win_clip *)c.p)[i]; p.size) s[i].assign((char *)p.data, p.size);
+        if (!s[CLIP_PICTURE].empty() && !read_picture(std::string(s[CLIP_PICTURE]), s[CLIP_PICTURE], dib)) s[CLIP_PICTURE].clear();
+        if (apart) { std::move(s, s + CLIP_KINDS, own); return ++changes; }
+        for (int i = 0; !OpenClipboard(control); i++) { if (i == 20) return 0; Sleep(5); }
+        auto put = [](UINT format, const std::string &s) { HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, s.size() + 2); memcpy(GlobalLock(g), s.data(), s.size()); GlobalUnlock(g); if (!SetClipboardData(format, g)) GlobalFree(g); };
+        EmptyClipboard(); if (!s[CLIP_TEXT].empty()) put(CF_UNICODETEXT, s[CLIP_TEXT]); if (!s[CLIP_HTML].empty()) put(html, html_format(s[CLIP_HTML])); if (!s[CLIP_PICTURE].empty()) put(png, s[CLIP_PICTURE]), put(CF_DIB, dib);
+        CloseClipboard(); return 1;
+    }
+    if (c.b < 0 || c.b >= CLIP_KINDS) return 0; if (apart) return give(own[c.b]);
+    static std::string last[CLIP_KINDS]; static DWORD read[CLIP_KINDS]; DWORD now = GetClipboardSequenceNumber(); if (read[c.b] == now) return give(last[c.b]);      // the size is asked for first
+    for (int i = 0; !OpenClipboard(control); i++) { if (i == 20) return 0; Sleep(5); }
+    std::string &r = last[c.b]; r.clear(); auto get = [&](UINT format) { if (HANDLE g = GetClipboardData(format)) if (void *p = GlobalLock(g)) { r.assign((char *)p, GlobalSize(g)); GlobalUnlock(g); } };
+    if (c.b == CLIP_TEXT) { get(CF_UNICODETEXT); r.resize(wcsnlen((wchar_t *)r.data(), r.size() / 2) * 2); }
+    else if (c.b == CLIP_HTML) { get(html); r = html_part(r); }
+    else if (get(png); r.empty() && codecs()) if (HBITMAP b = (HBITMAP)GetClipboardData(CF_BITMAP)) if (Com<IWICBitmap> p; SUCCEEDED(codecs()->CreateBitmapFromHBITMAP(b, 0, WICBitmapIgnoreAlpha, &p))) r = to_png(p);
+    CloseClipboard(); read[c.b] = now; return give(r);
 }
 i64 call(int op, win_call &c) {
     switch (op) {
@@ -452,7 +528,7 @@ i64 call(int op, win_call &c) {
         { std::lock_guard g(windows_lock); windows[w->h] = w; } w->setting = true; SetWindowLongPtrW(w->h, GWLP_USERDATA, (LONG_PTR)w); set_style(w, (int)c.a); set_frame(w, c.rect); return (i64)w->h;
     }
     case WIN_CURSOR: { HCURSOR old = cursor; bool own = c.a == -2; static bool owned; cursor = make_cursor(c); POINT p; GetCursorPos(&p); HWND over = WindowFromPoint(p); if (windows.count(over) && SendMessageW(over, WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y)) == HTCLIENT) SetCursor(cursor); if (owned) DestroyCursor(old); owned = own; return 0; }
-    case WIN_POINTER: { POINT p; double *d = (double *)c.p; if (c.a) { p = to_pixels(d[0], d[1]); return SetCursorPos(p.x, p.y); } GetCursorPos(&p); win_rect r = to_points(p); d[0] = r.x; d[1] = r.y; return buttons; }
+    case WIN_POINTER: { POINT p; double *d = (double *)c.p; if (c.a) { p = to_pixels(d[0], d[1]); return SetCursorPos(p.x, p.y); } p = pointer(); win_rect r = to_points(p); d[0] = r.x; d[1] = r.y; return buttons; }
     case WIN_KEYS: {
         memset(c.p, 0, 32); if (background || !focused) return 0;
         for (int vk = 8; vk < 256; vk++) if (GetAsyncKeyState(vk) & 0x8000) { u32 s = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX); int k = mac_key(s & 0xff, s >> 8 == 0xe0); if (k >= 0) ((u8 *)c.p)[k / 8] |= 1 << k % 8; }
@@ -460,6 +536,28 @@ i64 call(int op, win_call &c) {
     }
     case WIN_STACK: { int n = 0; for (HWND h = GetTopWindow(0); h && n < c.a; h = GetWindow(h, GW_HWNDNEXT)) if (windows.count(h) && IsWindowVisible(h)) ((u64 *)c.p)[n++] = (u64)h; return n; }
     case WIN_BEEP: MessageBeep(MB_OK); return 0;
+    case WIN_WRITE_TO: {                                    // only these two: other kinds of addresses can start anything
+        std::string to = (char *)c.p; if (_strnicmp(to.c_str(), "mailto:", 7) && _strnicmp(to.c_str(), "tel:", 4)) return 0;
+        if (background) { fprintf(stderr, "cider: would open %s\n", to.c_str()); return 1; }
+        std::thread([w = utf8_to_wide(to)] { bool com = SUCCEEDED(CoInitializeEx(0, COINIT_APARTMENTTHREADED)); ShellExecuteW(0, L"open", w.c_str(), 0, 0, SW_SHOWNORMAL); if (com) CoUninitialize(); }).detach(); return 1;
+    }
+    case WIN_PDF: {
+        std::wstring file = to_windows((char *)c.p); if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES || file.size() < 4 || _wcsicmp(file.c_str() + file.size() - 4, L".pdf")) return 0;
+        if (background) { fprintf(stderr, "cider: would open %s\n", wide_to_utf8(file).c_str()); return 1; }
+        std::thread([file] { bool com = SUCCEEDED(CoInitializeEx(0, COINIT_APARTMENTTHREADED)); ShellExecuteW(0, L"open", file.c_str(), 0, 0, SW_SHOWNORMAL); if (com) CoUninitialize(); }).detach(); return 1;
+    }
+    case WIN_NOTE: {
+        HICON icon = 0; for (auto &[h, w] : windows) if (w->icon) { icon = w->icon; break; }
+        const char *t = (char *)c.p; note(c.a, icon, t, t + strlen(t) + 1, background); return 1;
+    }
+    case WIN_PLACE: return place((double *)c.p, c.a, background);
+    case WIN_FILES: return files_dialog((HWND)c.window, *(win_files *)c.p, background);
+    case WIN_FILES_ANSWER: return files_answer(c.a, (char *)c.p, c.b);
+    case WIN_REVEAL: {
+        std::wstring file = to_windows((char *)c.p); if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) return 0;
+        if (background) { fprintf(stderr, "cider: would show %s\n", wide_to_utf8(file).c_str()); return 1; }
+        std::thread([file] { if (FAILED(CoInitializeEx(0, COINIT_APARTMENTTHREADED))) return; if (auto l = ILCreateFromPathW(file.c_str())) { SHOpenFolderAndSelectItems(l, 0, 0, 0); ILFree(l); } CoUninitialize(); }).detach(); return 1;
+    }
     case WIN_COPY: case WIN_PASTE: case WIN_CLIPBOARD: return clipboard(op, c);
     case WIN_CHARACTER: {
         BYTE state[256]{}; state[VK_SHIFT] = c.b & 1 ? 0x80 : 0; state[VK_CAPITAL] = c.b & 2 ? 1 : 0; if (c.b & 4) state[VK_CONTROL] = state[VK_MENU] = 0x80; HKL layout = GetKeyboardLayout(0);
@@ -474,7 +572,7 @@ i64 call(int op, win_call &c) {
     case WIN_DESTROY:
         if (w->above) set_strip(w->above, nullptr); if (w->strip) set_strip(w, nullptr);
         { std::lock_guard g(windows_lock); windows.erase(h); for (Surface *f : w->surfaces) f->window = 0; if (w->dc) { DeleteDC(w->dc); DeleteObject(w->bitmap); } } if (focused == h) focused = 0; if (capture == h) capture = 0;
-        SetWindowLongPtrW(h, GWLP_USERDATA, 0); DestroyWindow(h); if (w->icon) DestroyIcon(w->icon); CloseHandle(w->painted); delete w; return 1;
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0); film_forget(h); DestroyWindow(h); if (w->icon) DestroyIcon(w->icon); delete w; return 1;
     case WIN_STYLE: if (c.a != w->style) set_style(w, (int)c.a); return 1;
     case WIN_FRAME: if (memcmp(&c.rect, &w->frame, sizeof c.rect)) set_frame(w, c.rect); return 1;
     case WIN_INFO: *(win_info *)c.p = {w->frame, w->scale, w->wanted, IsIconic(h), IsZoomed(h), w->full, focused == h}; return 1;
@@ -490,6 +588,9 @@ i64 call(int op, win_call &c) {
     case WIN_FOCUS: if (IsWindowVisible(h)) focus(w); else w->want_focus = true; return 1;
     case WIN_MINIMIZE: ShowWindow(h, c.a ? background ? SW_SHOWMINNOACTIVE : SW_MINIMIZE : background ? SW_SHOWNOACTIVATE : SW_RESTORE); return 1;
     case WIN_FULLSCREEN: set_full(w, c.a); return 1;
+    case WIN_ZOOM:
+        if (w->full || !(w->style & WS_MAC_RESIZE) || !IsWindowVisible(h)) return 0;
+        w->quiet = GetForegroundWindow() != h; ShowWindow(h, !IsZoomed(h) ? SW_MAXIMIZE : w->quiet ? SW_SHOWNOACTIVATE : SW_RESTORE); w->quiet = false; return 1;
     case WIN_LIMITS: memcpy(w->limits, &c.rect, sizeof w->limits); return 1;
     case WIN_ALPHA: w->alpha = std::clamp(c.rect.x, 0.0, 1.0); set_style(w, w->style); return 1;
     case WIN_TITLE: return SetWindowTextW(h, std::wstring((wchar_t *)c.p, c.a).c_str());
@@ -497,6 +598,8 @@ i64 call(int op, win_call &c) {
     case WIN_STRIP: { auto s = windows.find((HWND)c.a); w->strip_height = c.rect.h; if (s != windows.end()) s->second->menus = c.rect.w; Win *n = s == windows.end() ? nullptr : s->second; if (n != w->strip) set_strip(w, n); return 1; }
     case WIN_BAR: w->bar = c.rect.h; memcpy(w->buttons, c.p, sizeof w->buttons); return 1;
     case WIN_DRAG:
+        if (w->full) return 1;                          // stays where it is, as on a Mac
+        if (IsZoomed(h)) { w->pulled_out = true; w->pull_from = last_move; buttons = 0; SetCapture(h); return 1; }      // it goes on when the pointer moves
         if (!(GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000)) return 0;
         w->looping = true; buttons = 0; ReleaseCapture(); PostMessageW(h, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0); return 1;
     case WIN_ICON: { win_call i = c; i.a = -2; i.b = c.a | c.a << 32; i.rect = {}; HICON old = w->icon; w->icon = make_cursor(i); SendMessageW(h, WM_SETICON, ICON_BIG, (LPARAM)w->icon); SendMessageW(h, WM_SETICON, ICON_SMALL, (LPARAM)w->icon); if (old) DestroyIcon(old); return 1; }
@@ -514,6 +617,7 @@ LRESULT CALLBACK no_activation(int code, WPARAM wp, LPARAM lp) {        // maxim
     return CallNextHookEx(0, code, wp, lp);
 }
 DWORD WINAPI windows_main(void *ready) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);       // it does little, but pictures and the mouse wait for it
     SetWindowsHookExW(WH_CBT, no_activation, 0, GetCurrentThreadId());
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); read_monitors(); cursor = LoadCursorW(0, IDC_ARROW); wchar_t v[2]; background = GetEnvironmentVariableW(L"CIDER_BACKGROUND", v, 2); strips_hide = !GetEnvironmentVariableW(L"CIDER_MENU_STRIP", v, 2);      // set: they always show
     WNDCLASSEXW c = {sizeof c, 0, procedure, 0, 0, GetModuleHandleW(0), 0, 0, 0, 0, L"cider"}; RegisterClassExW(&c); c.lpfnWndProc = control_procedure; c.lpszClassName = L"cider control"; RegisterClassExW(&c);
@@ -521,10 +625,16 @@ DWORD WINAPI windows_main(void *ready) {
     for (MSG m; GetMessageW(&m, 0, 0, 0) > 0; DispatchMessageW(&m)) if (m.message < WM_KEYFIRST || m.message > WM_KEYLAST || m.wParam == VK_PROCESSKEY || m.wParam == VK_PACKET) TranslateMessage(&m);
     return 0;
 }
-void show_changes(Win *w, RECT r) { OffsetRect(&r, 0, strip(w)); InvalidateRect(w->h, &r, FALSE); SetEvent(w->painted); if (w->wanted && !IsWindowVisible(w->h)) PostMessageW(w->h, M_SHOW, 0, 0); }
+void show_changes(Win *w, RECT r) { OffsetRect(&r, 0, strip(w)); InvalidateRect(w->h, &r, FALSE); if (w->wanted && !IsWindowVisible(w->h)) PostMessageW(w->h, M_SHOW, 0, 0); }
 u32 over(u32 below, u32 above) {                        // premultiplied; two channels at a time
     u32 k = 255 - (above >> 24), rb = (below & 0xff00ff) * k + 0x800080, ag = (below >> 8 & 0xff00ff) * k + 0x800080;
     return above + ((rb + (rb >> 8 & 0xff00ff)) >> 8 & 0xff00ff) + ((ag + (ag >> 8 & 0xff00ff)) & 0xff00ff00);
+}
+void missing(Win *w, Surface *f, RECT r) {              // where a surface has grown but not drawn yet, its edge goes on, as in paint
+    int right = f->place.left + f->width, bottom = f->place.top + f->height, bar = lround(w->bar * w->scale); if (right >= f->place.right && bottom >= f->place.bottom || !IntersectRect(&r, &r, &f->clip) || !IntersectRect(&r, &r, &f->place)) return;
+    const u32 *last = f->pixels.data(); auto put = [&](int y, int x, u32 c) { if (c >> 24 == 255) std::fill(w->bits + (size_t)y * w->width + x, w->bits + (size_t)y * w->width + std::max<int>(r.right, x), c); };       // the lowest row first
+    if (u32 c = most(last + f->width - 1, f->width, std::max(bottom - std::max<int>(f->place.top, bar), 0)); right < r.right) for (int y = r.top; y < std::min<int>(r.bottom, bottom); y++) put(y, std::max<int>(right, r.left), y < bar ? last[(size_t)(bottom - y) * f->width - 1] : c);
+    if (u32 c = most(last, 1, f->width); bottom < r.bottom) for (int y = std::max<int>(bottom, r.top); y < r.bottom; y++) put(y, r.left, c);
 }
 void compose(Win *w, RECT r) {                          // the window's own picture and its surfaces, in this part of the window
     RECT all = {0, 0, w->width, w->height}; if (!w->bits || !IntersectRect(&r, &r, &all)) return;
@@ -540,8 +650,21 @@ void compose(Win *w, RECT r) {                          // the window's own pict
         for (int y = p.top; y < p.bottom; y++) {
             const u32 *from = &f->pixels[(size_t)(f->height - 1 - (y - f->place.top)) * f->width + p.left - f->place.left]; u32 *to = w->bits + (size_t)y * w->width + p.left;
             if (f->opaque) memcpy(to, from, (p.right - p.left) * 4);
-            else for (int n = p.right - p.left; n--; from++, to++) if (u32 a = *from >> 24) *to = a == 255 ? *from : over(*to, *from);
+            else for (int n = p.right - p.left; n > 0;) {
+                if (n >= 4) {                           // mostly four pixels that hide what is below, or show all of it
+                    __m128i four = _mm_loadu_si128((__m128i *)from), a = _mm_srli_epi32(four, 24);
+                    bool full = _mm_movemask_epi8(_mm_cmpeq_epi32(a, _mm_set1_epi32(255))) == 0xffff;
+                    if (full) _mm_storeu_si128((__m128i *)to, four);
+                    if (full || _mm_movemask_epi8(_mm_cmpeq_epi32(a, _mm_setzero_si128())) == 0xffff) { n -= 4; from += 4; to += 4; continue; }
+                }
+                for (int k = std::min(n, 4); k--; n--, from++, to++) if (u32 a = *from >> 24) *to = a == 255 ? *from : over(*to, *from);
+            }
         }
+        for (auto &x : f->films) {                      // nothing below shows through a hole: the film does
+            RECT q = x.clip; OffsetRect(&q, f->place.left, f->place.top);
+            if (!f->opaque && IntersectRect(&q, &q, &p)) for (int y = q.top; y < q.bottom; y++) memcpy(w->bits + (size_t)y * w->width + q.left, &f->pixels[(size_t)(f->height - 1 - (y - f->place.top)) * f->width + q.left - f->place.left], (q.right - q.left) * 4);
+        }
+        missing(w, f, r);
     }
 }
 i64 present(win_call &c) {                              // on the caller's thread
@@ -584,16 +707,18 @@ bool surface_size(u64 id, int &width, int &height) {
     std::lock_guard g(windows_lock); auto i = surfaces.find(id); if (i == surfaces.end()) return false;
     RECT &r = i->second->place; width = std::max(r.right - r.left, 1l); height = std::max(r.bottom - r.top, 1l); return true;
 }
-void surface_show(u64 id, int width, int height, const u32 *pixels, bool opaque) {
-    std::lock_guard g(windows_lock); auto i = surfaces.find(id); if (i == surfaces.end()) return;
+i64 surface_cost() { return cost; }
+void surface_show(u64 id, int width, int height, const u32 *pixels, bool opaque, const std::vector<FilmHole> &holes) {
+    u64 began = clock_ns(1); std::lock_guard g(windows_lock); auto i = surfaces.find(id); if (i == surfaces.end()) return;
     Surface *f = i->second; int from = 0, to = height; size_t row = (size_t)width * 4;            // the rows that changed, counted from the bottom
-    if (f->width == width && f->height == height && (f->opaque || !opaque)) {
+    bool same = holes.size() == f->films.size() && (holes.empty() || !memcmp(holes.data(), f->films.data(), holes.size() * sizeof(FilmHole))); if (!same) f->films = holes;
+    if (same && f->width == width && f->height == height && (f->opaque || !opaque)) {
         while (from < to && !memcmp(&f->pixels[(size_t)from * width], pixels + (size_t)from * width, row)) from++;
         while (to > from && !memcmp(&f->pixels[(size_t)(to - 1) * width], pixels + (size_t)(to - 1) * width, row)) to--;
         if (from == to) return;
     }
     f->pixels.resize((size_t)width * height); memcpy(&f->pixels[(size_t)from * width], pixels + (size_t)from * width, (to - from) * row); f->width = width; f->height = height; f->opaque |= opaque;
-    if (f->window && f->visible) { GdiFlush(); RECT r = f->place; r.bottom = std::min(r.bottom, f->place.top + height - from); r.top += height - to; compose(f->window, r); show_changes(f->window, r); }
+    if (f->window && f->visible) { GdiFlush(); RECT r = f->place; r.bottom = std::min(r.bottom, f->place.top + height - from); r.top += height - to; profile_frame(r.top, r.bottom); compose(f->window, r); showing = began; show_changes(f->window, r); }
 }
 
 u64 window_call(u32 op, u64 arguments) {
@@ -607,7 +732,24 @@ u64 window_call(u32 op, u64 arguments) {
         std::lock_guard g(queue_lock); i64 n = 0; for (; n < c.a && !queue.empty(); n++) { ((win_event *)c.p)[n] = queue.front(); queue.pop_front(); }
         if (queue.empty()) { IoLock io; signal_file->count = 0; } return n;
     }
+    if (op == WIN_ADDRESS) {
+        std::lock_guard g(queue_lock); if (addresses.empty()) return 0; auto a = addresses.front(); i64 n = std::min((i64)a.size(), c.a);
+        memcpy(c.p, a.data(), n * 2); addresses.pop_front(); return n;
+    }
     if (op == WIN_PRESENT) return present(c);
+    if (op == WIN_READ) return read_text(*(win_read *)c.p);      // on the thread that asks: the windows go on
+    if (op == WIN_LOCK) {                               // Windows' own store for programs' secrets (DPAPI), tied to the user's Windows account
+        auto &l = *(win_lock *)c.p; DATA_BLOB in{(DWORD)l.size, (BYTE *)l.in}, out{}; if (l.size < 0 || l.size > 1 << 20) return -1;
+        if (!(c.a ? CryptProtectData(&in, L"Cider", 0, 0, 0, CRYPTPROTECT_UI_FORBIDDEN, &out) : CryptUnprotectData(&in, 0, 0, 0, 0, CRYPTPROTECT_UI_FORBIDDEN, &out))) return -1;
+        i64 n = out.cbData <= l.room ? out.cbData : -1; if (n >= 0) memcpy(l.out, out.pbData, n); SecureZeroMemory(out.pbData, out.cbData); LocalFree(out.pbData); return n;
+    }
+    if (op == WIN_DUE) return picture_due(c.rect.x);
+    if (op == WIN_CLOCK) {
+        DWM_TIMING_INFO i{}; i.cbSize = sizeof i; if (DwmGetCompositionTimingInfo(0, &i) || !i.qpcRefreshPeriod) return 0; LARGE_INTEGER f, q; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&q);
+        ((double *)c.p)[0] = clock_ns(1) / 1e9 - (double)(q.QuadPart - (i64)i.qpcVBlank) / f.QuadPart; ((double *)c.p)[1] = i.rateRefresh.uiNumerator ? (double)i.rateRefresh.uiDenominator / i.rateRefresh.uiNumerator : (double)i.qpcRefreshPeriod / f.QuadPart; return 1;
+    }
     if (op >= WIN_SURFACE) return surface(op, c);
+    if (op == WIN_KEYS) return call(op, c);             // asked at each drawing of a menu; needs no window
     return SendMessageW(control, M_CALL, op, (LPARAM)&c);
 }
+void note_clicked(i64 id) { post(event(WE_NOTE, nullptr, (int)id)); }

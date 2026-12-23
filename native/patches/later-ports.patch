@@ -1,0 +1,71 @@
+diff --git a/duct-tape/src/task.c b/duct-tape/src/task.c
+index e2e6cca..a251ad3 100644
+--- a/duct-tape/src/task.c
++++ b/duct-tape/src/task.c
+@@ -516,6 +516,66 @@ uint32_t proc_getgid(proc_t proc) {
+ 	return gid;
+ }
+ 
++// The task was made without a parent, because that did not exist yet: now it gets the ports it would have inherited. Ports that it has by now stay.
++void dtape_task_inherit_late(dtape_task_t* task, dtape_task_t* parent) {
++	task_t t = &task->xnu_task, p = &parent->xnu_task;
++	ipc_port_t ports[4], registered[TASK_PORT_REGISTER_MAX];
++
++	itk_lock(p);
++	ports[0] = ipc_port_copy_send(p->itk_bootstrap);
++	ports[1] = ipc_port_copy_send(p->itk_seatbelt);
++	ports[2] = ipc_port_copy_send(p->itk_gssd);
++	ports[3] = ipc_port_copy_send(p->itk_task_access);
++	for (int i = 0; i < TASK_PORT_REGISTER_MAX; i++) {
++		registered[i] = ipc_port_copy_send(p->itk_registered[i]);
++	}
++	itk_unlock(p);
++
++	itk_lock(t);
++	ipc_port_t* mine[4] = { &t->itk_bootstrap, &t->itk_seatbelt, &t->itk_gssd, &t->itk_task_access };
++	for (int i = 0; i < 4; i++) {
++		if (*mine[i] == IP_NULL) {
++			*mine[i] = ports[i];
++			ports[i] = IP_NULL;
++		}
++	}
++	for (int i = 0; i < TASK_PORT_REGISTER_MAX; i++) {
++		if (t->itk_registered[i] == IP_NULL) {
++			t->itk_registered[i] = registered[i];
++			registered[i] = IP_NULL;
++		}
++	}
++	itk_unlock(t);
++
++	for (int i = 0; i < 4; i++) {
++		if (IP_VALID(ports[i])) {
++			ipc_port_release_send(ports[i]);
++		}
++	}
++	for (int i = 0; i < TASK_PORT_REGISTER_MAX; i++) {
++		if (IP_VALID(registered[i])) {
++			ipc_port_release_send(registered[i]);
++		}
++	}
++
++	if (task->bsd_proc && parent->bsd_proc) {
++		task->bsd_proc->p_ppid = parent->bsd_proc->p_pid;
++		task->bsd_proc->p_puniqueid = parent->bsd_proc->p_uniqueid;
++		task->bsd_proc->p_pgrpid = parent->bsd_proc->p_pgrpid;
++	}
++
++	task_lock(p);
++	security_token_t sec = p->sec_token;
++	audit_token_t audit = p->audit_token;
++	task_unlock(p);
++	task_lock(t);
++	audit.val[5] = t->audit_token.val[5];
++	audit.val[7] = t->audit_token.val[7];
++	t->sec_token = sec;
++	t->audit_token = audit;
++	task_unlock(t);
++}
++
+ void dtape_task_destroy(dtape_task_t* task) {
+ 	dtape_log_debug("%d: task being destroyed", task->saved_pid);
+ 

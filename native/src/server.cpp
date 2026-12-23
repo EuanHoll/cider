@@ -19,7 +19,10 @@ static HANDLE job;                                      // ends the processes wi
 static std::map<int, ProcP> procs; static std::map<DWORD, ProcP> starting;      // `starting` by Windows' number
 struct Zombie { int pid, parent, group, status; u64 user, sys; bool ready; };
 static std::list<Zombie> zombies;
-static int next_pid = 100, init_pid; static u32 next_serial = 2; static int next_tid = 100000;
+// The first number differs from start to start. Safari's lock on the bookmarks file names its owner by number: with the same one each time, the lock
+// that a killed Safari left behind looked like its successor's own, and no bookmark was ever saved again.
+static int first_pid() { FILETIME t; GetSystemTimeAsFileTime(&t); return 1000 + (int)((((u64)t.dwHighDateTime << 32 | t.dwLowDateTime) / 10000000) % 60000); }
+static int next_pid = first_pid(), init_pid; static u32 next_serial = 2; static int next_tid = 100000;
 
 Proc::~Proc() { for (HANDLE h : {process, call_event, done_event, new_event, loaded, arrived, retire, gone}) if (h) CloseHandle(h); if (s) UnmapViewOfFile(s); }
 ProcP proc_find(int pid) { IoLock g; auto i = procs.find(pid); return i == procs.end() ? nullptr : i->second; }
@@ -29,7 +32,8 @@ void process_exit(int code, int) { fflush(stderr); TerminateProcess(GetCurrentPr
 i64 remote_read(File &, void *, u64, int, std::vector<FileP> *, bool *, std::string *) { return -E_BADF; }       // only processes have such sockets
 i64 remote_write(File &, const void *, u64, int, std::vector<FileP> *, u64) { return -E_BADF; }
 PatchCount patch_code(u8 *, size_t, bool, bool) { return {}; }     // no Mac code runs here
-void signal_deliver_pending(Thread *) {}
+bool patch_calls(const u8 *, size_t) { return true; }
+void signal_deliver_pending(Thread *) {} void library_interrupt(Thread *) {}
 FileP proc_open(const std::string &) { return nullptr; } std::string proc_exe(int) { return ""; } FileP text_file(const std::string &, const std::string &) { return nullptr; } std::string inet_resolv_conf() { return ""; }
 i64 inet_read(File &, void *, u64) { return -E_BADF; } i64 inet_write(File &, const void *, u64) { return -E_BADF; }
 void hook_libsystem_kernel(File &, u64, u64) {}
@@ -110,16 +114,39 @@ static i64 connect_to(FileP f, u64 ino) {
 
 // ---- starting programs ----
 static bool new_console() { return !GetConsoleCP(); }
+// CIDER_STARTS=<file>: when each program was asked for, had its libraries and ended. tests/start.py --starts reads it
+static void tell(const char *what, int pid, const std::string &path) {
+    static FILE *f = [] { wchar_t w[MAX_PATH]; return GetEnvironmentVariableW(L"CIDER_STARTS", w, MAX_PATH) ? _wfsopen(w, L"w", _SH_DENYNO) : nullptr; }(); if (!f) return;
+    LARGE_INTEGER t; QueryPerformanceCounter(&t); fprintf(f, "%lld\t%s\t%d\t%s\n", t.QuadPart, what, pid, path.c_str()); fflush(f);
+}
+// The program that a person started has no need of launchd and its services while it loads its libraries, which takes about as long as theirs do. It waits
+// here at its first message or connection, and then gets the ports that it would have inherited.
+void wait_for_system(Proc &p) {
+    static std::mutex one; std::lock_guard g(one); if (!p.late) return; tell("waits", p.pid, p.path); HANDLE h[] = {system_up, p.process};
+    if (WaitForMultipleObjects(2, h, FALSE, 60000) != WAIT_OBJECT_0) { fprintf(stderr, "ciderserver: launchd does not get ready\n"); TerminateProcess(p.process, 1); return; }
+    mach_task_late(p, *shellspawn); p.late = false; tell("goes on", p.pid, p.path);
+}
+// Programs of Darling's start-up that have nothing to do here, while launchctl waits for one after the other. Two shell scripts link sockets of a Linux system. darling-prefsd
+// writes what two settings files say into the system's version files; without them those already have the values it would write (it runs when one is made later).
+static bool pointless(const std::string &text) {         // text: the program and its arguments, packed
+    if (!system_root || WaitForSingleObject(system_up, 0) == WAIT_OBJECT_0) return false; if (text.find("/Volumes/SystemRoot/run/cups") != text.npos || text.find("/Volumes/SystemRoot/var/run/.heim") != text.npos) return true;
+    if (text.find("/usr/libexec/darling-prefsd") == text.npos) return false;
+    for (const wchar_t *n : {L"platform", L"security"}) if (GetFileAttributesW((std::wstring(system_root) + L"\\Library\\Preferences\\org.darlinghq." + n + L".plist").c_str()) != INVALID_FILE_ATTRIBUTES) return false; return true;
+}
 static i64 start(Proc &from, Slot &s, const u64 *a, bool exec) {      // (text, size, flags, group, port names, bootstrap ones, registered ones)
     ProcP c = std::make_shared<Proc>(); std::vector<Wire> wires;
     c->blob = std::string(std::min<u64>(a[1], 16 << 20), 0); if (!proc_copy(from, a[0], c->blob.data(), c->blob.size(), false, false)) return -E_FAULT;
+    if (pointless(c->blob)) { tell("refused", 0, "nothing to do"); return -E_NOENT; }
     auto files = files_in(from, s, &wires); for (size_t i = 0; i < files.size(); i++) c->files.push_back({wires[i], files[i]});
     if (a[5] + a[6]) if (int e = mach_ports_prepare(*c, a[4], (u32)a[5], (u32)a[6])) return e;
     { IoLock g; if (exec) { c->pid = from.pid; c->parent = from.parent; c->group = from.group; c->session = from.session; c->replaces = procs[from.pid]; c->top = from.top; }
       else { c->pid = next_pid++; c->parent = from.pid; c->group = a[2] & 1 ? a[3] ? (int)a[3] : c->pid : from.group; c->session = from.session; if (a[2] & 2) c->session = c->group = c->pid; } }
+    tell("asked", c->pid, c->blob.substr(0, c->blob.find('\0')));
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(0, exe, MAX_PATH); wcscpy(wcsrchr(exe, L'\\') + 1, L"cider.exe");
-    wchar_t line[] = L"cider --started"; STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi;
-    if (!CreateProcessW(exe, line, 0, 0, TRUE, CREATE_SUSPENDED | (new_console() ? CREATE_NO_WINDOW : 0), 0, 0, &si, &pi)) return -errno_of(GetLastError());
+    wchar_t line[] = L"cider --started"; STARTUPINFOEXW si = {sizeof si}; PROCESS_INFORMATION pi;
+    u8 list[256]; SIZE_T size = sizeof list; si.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)list;       // ends with us from the first moment, also before it runs
+    if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size) || !UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job, 0, 0)) return -errno_of(GetLastError());
+    if (!CreateProcessW(exe, line, 0, 0, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | (new_console() ? CREATE_NO_WINDOW : 0), 0, 0, &si.StartupInfo, &pi)) return -errno_of(GetLastError());
     c->process = pi.hProcess; { IoLock g; starting[pi.dwProcessId] = c; }
     ResumeThread(pi.hThread); CloseHandle(pi.hThread);
     HANDLE h[2] = {exec ? c->arrived : c->loaded, c->process};
@@ -158,7 +185,7 @@ static i64 wait_child(Proc &p, i64 pid, i64 options, u64 *out) {
     for (;; SwitchToThread()) { i64 r = io_wait(self(), {&p.children}, -1, look, 0); if (r != -E_INTR || !ending) return r == RUNNING ? 0 : r; }
 }
 static i64 kill_(Proc &p, i64 pid, int sig) {
-    std::vector<ProcP> to;
+    std::vector<ProcP> to; static bool show = GetEnvironmentVariableA("CIDER_FAULTS", 0, 0); if (show && sig) fprintf(stderr, "ciderserver: process %d sends signal %d to %lld\n", p.pid, sig, pid);
     { IoLock g; for (auto &x : procs) { auto &q = *x.second; if (pid > 0 ? q.pid == pid : pid == 0 ? q.group == p.group : pid == -1 ? q.pid != init_pid && q.pid != p.pid : q.group == -pid) to.push_back(x.second); }
       if (to.empty()) { for (auto &z : zombies) if (z.pid == pid) return 0; return -3; } }
     for (auto &q : to) {
@@ -179,7 +206,7 @@ static i64 host_call(Proc &p, Slot &s, const u64 *a, u64 *out) {
         if (!w.empty()) proc_copy(p, s.fds, w.data(), std::min<u64>(s.fd_room, w.size()) * sizeof(Wire), true, false);
         p.files.clear(); return w.size();
     }
-    case H_LOADED: p.args = text(a[3], a[4]); p.path = p.args.c_str(); p.args.erase(0, p.path.size() + 1); proc_copy(p, a[0], p.uuid, 16, false, false); memcpy(p.dyld_info, a + 1, 16); if (a[1]) mach_loaded(p, a[1], a[2]); p.is_loaded = true; SetEvent(p.loaded);
+    case H_LOADED: p.args = text(a[3], a[4]); p.path = p.args.c_str(); p.args.erase(0, p.path.size() + 1); proc_copy(p, a[0], p.uuid, 16, false, false); memcpy(p.dyld_info, a + 1, 16); if (a[1]) mach_loaded(p, a[1], a[2]); p.is_loaded = true; SetEvent(p.loaded); tell("loaded", p.pid, p.path);
         if (system_root && p.path == "/usr/libexec/shellspawn") { shellspawn = p.self; SetEvent(system_up); } return 0;
     case H_THREAD_PORT: return mach_thread_port();
     case H_PIPE: case H_SOCKETPAIR: {
@@ -208,7 +235,7 @@ static i64 host_call(Proc &p, Slot &s, const u64 *a, u64 *out) {
     case H_PENDING: return on([&](FileP f) -> i64 { IoLock g; return !f->in || f->in->packets.empty() ? 0 : f->in->stream ? f->in->bytes : f->in->packets.front().data.size(); });
     case H_BIND: return on([&](FileP f) -> i64 { std::string t = text(a[2], a[3]); IoLock g; names[a[1]] = f; f->address = t; if (f->type == 2 && !f->in) { f->in = std::make_shared<File::Queue>(); f->in->reader = f->in->writer = f.get(); } return 0; });
     case H_LISTEN: return on([&](FileP f) -> i64 { IoLock g; if (f->type == 2) return -E_OPNOTSUPP; f->listening = true; f->owner = p.pid; return 0; });
-    case H_CONNECT: return on([&](FileP f) { return connect_to(f, a[1]); });
+    case H_CONNECT: if (p.late) wait_for_system(p); return on([&](FileP f) { return connect_to(f, a[1]); });
     case H_ACCEPT: return on([&](FileP f) -> i64 {
         FileP got; i64 r = io_wait(self(), {f.get()}, a[1] ? 0 : -1, [&](bool &) -> i64 { if (!f->listening) return -E_INVAL; if (f->backlog.empty()) return 0; got = f->backlog.front(); f->backlog.pop_front(); io_publish(*f, false); return 1; }, -E_AGAIN);
         if (r < 0) return r; int i = remote_add(p, got); return i < 0 ? -24 : i; });
@@ -216,9 +243,9 @@ static i64 host_call(Proc &p, Slot &s, const u64 *a, u64 *out) {
         IoLock g; File *o = f->in && f->in->writer ? f->in->writer : f->out ? f->out->reader : nullptr; if (a[1] == 3) return f->type | (f->listening ? 256 : 0); if (a[1] && !o) return -107;
         if (a[1] == 2) return o->owner;
         std::string &n = a[1] ? o->address : f->address; if (!n.empty()) proc_copy(p, a[2], n.data(), std::min<u64>(n.size(), 110), true, false); return std::min<u64>(n.size(), 110); });
-    case H_SPAWN: return start(p, s, a, false);
-    case H_EXEC: return start(p, s, a, true);
-    case H_FORK: return fork_(p, (u32)a[0]);
+    case H_SPAWN: if (p.late) wait_for_system(p); return start(p, s, a, false);
+    case H_EXEC: if (p.late) wait_for_system(p); return start(p, s, a, true);
+    case H_FORK: if (p.late) wait_for_system(p); return fork_(p, (u32)a[0]);
     case H_WAIT: return wait_child(p, (i64)a[0], a[1], out);
     case H_KILL: return kill_(p, (i64)a[0], (int)a[1]);
     case H_PROC: {                                      // (process or 0, buffer, size): what is known of it, or the list of all
@@ -245,8 +272,9 @@ static DWORD WINAPI thread_main(void *arg) {            // serves one thread of 
     HANDLE ask = mach_thread_new(*p, s), done = take(*p, s->answer); u32 n = 0;
     auto reply = [&] { s->answered = ++n; if (s->client_sleeps.exchange(0)) SetEvent(done); };
     reply();                                            // the first request was to be served at all
+    auto asked = [&] { return (int)(s->asked - n) > 0; };       // not just "different": the client counts that first request only after it has asked for us
     for (bool last = false; !last;) {
-        if (!spin([&] { return s->asked != n; })) while (s->asked == n && !p->dead) { s->server_sleeps = 1; if (s->asked == n && !p->dead) WaitForSingleObject(ask, INFINITE); s->server_sleeps = 0; }
+        if (!spin(asked)) while (!asked() && !p->dead) { s->server_sleeps = 1; if (!asked() && !p->dead) WaitForSingleObject(ask, INFINITE); s->server_sleeps = 0; }
         if (p->dead) break;
         s->fd_back = 0;
         if (s->number == H_THREAD_EXIT) last = true;
@@ -268,6 +296,8 @@ static DWORD WINAPI thread_main(void *arg) {            // serves one thread of 
 
 // ---- processes ----
 static void proc_end(Proc &p) {
+    tell("ended", p.pid, p.path);
+    surfaces_forget(p.pid);
     HANDLE none = CreateEventW(0, FALSE, FALSE, 0); p.dead = true;
     for (;;) { mach_wake_all(p); { std::lock_guard g(p.lock); if (p.threads.empty()) break; } WaitForSingleObject(none, 1); }
     CloseHandle(none);
@@ -275,7 +305,7 @@ static void proc_end(Proc &p) {
     table.clear();
     if (p.replaced) { mach_task_end(p); SetEvent(p.gone); return; }
     Zombie z = {p.pid, p.parent, p.group, p.s->exit_status}; DWORD code = 0; FILETIME a, b, k = {}, u = {};
-    if (z.status < 0) { GetExitCodeProcess(p.process, &code); z.status = code ? 9 : 0; }       // ended by Windows
+    if (z.status < 0) { GetExitCodeProcess(p.process, &code); z.status = code ? 9 : 0; if (code) fprintf(stderr, "ciderserver: Windows ended process %d, code %08lx\n", p.pid, code); }
     GetProcessTimes(p.process, &a, &b, &k, &u); z.user = *(u64 *)&u * 100; z.sys = *(u64 *)&k * 100;
     ProcP parent;
     { IoLock g; procs.erase(p.pid); parent = p.is_loaded && procs.count(p.parent) ? procs[p.parent] : nullptr; if (parent) zombies.push_back(z);
@@ -301,13 +331,13 @@ static DWORD WINAPI proc_main(void *arg) {
     { IoLock g; auto i = starting.find(win_pid); if (i != starting.end()) { p = i->second; CloseHandle(p->process); }
       else { p = std::make_shared<Proc>(); p->pid = h.want_pid ? h.want_pid : next_pid++; p->group = p->session = p->pid; p->parent = init_pid; p->top = true; if (!init_pid && !keep) init_pid = p->pid; }
       p->process = process; p->serial = next_serial++; }
-    if (system_root && p->top && p->pid != 1 && WaitForSingleObject(system_up, 60000)) { fprintf(stderr, "ciderserver: launchd does not get ready\n"); CloseHandle(pipe); mach_thread_end(); return 0; }
     if (!p->top || p->pid == init_pid) AssignProcessToJobObject(job, process);      // also what it forks, from the first moment
     HANDLE section = take(*p, h.section); p->s = (Shared *)MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, 0); CloseHandle(section);
     p->call_event = take(*p, h.call_event); p->done_event = take(*p, h.done_event); p->new_event = take(*p, h.new_event);
     if (!process || !p->s) { fprintf(stderr, "ciderserver: cannot reach process %lu (error %lu)\n", win_pid, GetLastError()); CloseHandle(pipe); mach_thread_end(); return 0; }
     p->s->ns_per_tick = ns_per_tick; p->s->realtime_offset = realtime_offset; p->self = p; p->children.kind = File::Watch;
-    ProcP from = p->replaces ? p->replaces : proc_find(p->parent); if (system_root && p->top && p->pid != 1) from = shellspawn; mach_task_new(*p, from.get());
+    ProcP from = p->replaces ? p->replaces : proc_find(p->parent); if (system_root && p->top && p->pid != 1) { from = nullptr; p->late = true; } mach_task_new(*p, from.get());
+    if (p->late && GetEnvironmentVariableA("CIDER_NOT_AHEAD", 0, 0)) wait_for_system(*p);
     if (p->forked) { mach_loaded(*p, p->dyld_info[0], p->dyld_info[1]); p->is_loaded = true; }
     { IoLock g; procs[p->pid] = p; starting.erase(win_pid); for (int i = 0; i < (int)p->table.size(); i++) if (FileP &f = p->table[i]) { f->holders.push_back({p.get(), i}); p->s->ready[i] = ready_now(*f); } }
     SetEvent(p->arrived);
@@ -329,7 +359,8 @@ int wmain(int argc, wchar_t **argv) {
     io_publish = publish;
     SetUnhandledExceptionFilter([](EXCEPTION_POINTERS *e) -> LONG { fprintf(stderr, "ciderserver: crash %08lx at %p, address %llx\n", e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress, e->ExceptionRecord->NumberParameters > 1 ? (u64)e->ExceptionRecord->ExceptionInformation[1] : 0); host_backtrace(*e->ContextRecord); process_exit(1); });
     job = CreateJobObjectW(0, 0); JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {}; limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
-    base_init(); vm_init(); io_init(); mach_init();
+    base_init(); vm_init(); io_init(); mach_init(); program_name = "ciderserver"; profile_init();
+    if (!GetEnvironmentVariableA("CIDER_NO_CLASSES", 0, 0)) SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);    // the threads that wait for an answer are the important ones: follow() in threads.cpp
     for (DWORD first = FILE_FLAG_FIRST_PIPE_INSTANCE;; first = 0) {
         HANDLE pipe = CreateNamedPipeW((L"\\\\.\\pipe\\cider-" + server_name).c_str(), PIPE_ACCESS_DUPLEX | first, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 256, 256, 0, 0);
         if (pipe == INVALID_HANDLE_VALUE) { fprintf(stderr, "ciderserver: a server with this name runs already (error %lu)\n", GetLastError()); return 1; }

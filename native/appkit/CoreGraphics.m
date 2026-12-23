@@ -28,7 +28,7 @@
 @interface WindowsConnection : CGSConnection <CGSCursorNativeOwner> {
 @public
     CGEventSourceRef _source; uint64_t _flags; CGSKeyboardLayout *_layout; uint8_t _keys[32]; double _restX, _restY; CGPoint _last;
-    NSMutableDictionary *_byHandle;
+    NSMutableDictionary *_byHandle; CFSocketRef _socket; BOOL _resting;
 }
 - (CGFloat) mainHeight;
 @end
@@ -36,30 +36,44 @@
 static CGRect rect(struct win_rect r) { return CGRectMake(r.x, r.y, r.w, r.h); }
 
 // ---- the clipboard ----
-// Text only. The general pasteboard of Darling's CoreFoundation is kept in step with it (_CGSHostClipboardStart).
+// Text, HTML (formatted text and links) and pictures. The general pasteboard of Darling's CoreFoundation is kept in step with it (_CGSHostClipboardStart).
 @interface WindowsClipboard : NSObject <CGSSelectionEndpoint> { id<CGSSelectionSource> _source; int64_t _seen, _own; void (^_changed)(void); }
 @property(assign) id<CGSSelectionSource> source;
 - (void) check;
 @end
 @implementation WindowsClipboard
 @synthesize source = _source;
-static NSString *const text = @"public.utf8-plain-text";
+static NSString *const text = @"public.utf8-plain-text", *const html = @"public.html", *const png = @"public.png", *const tiff = @"public.tiff";
+static NSString *escaped(NSString *s) { for (NSArray *p in @[@[@"&", @"&amp;"], @[@"<", @"&lt;"], @[@"\"", @"&quot;"]]) s = [s stringByReplacingOccurrencesOfString: p[0] withString: p[1]]; return s; }
 - (NSInteger) changeCount { return W(WIN_CLIPBOARD); }
 - (void) bumpChangeCount {}
 - (BOOL) ownsSelection { return _own != 0 && _own == W(WIN_CLIPBOARD); }
 - (void) acquire {}
-- (void) setLocalTypes: (NSArray *) types {             // Windows gets the text at once, not when a program asks for it
-    NSData *d = [types containsObject: text] ? [_source selectionDataForType: text] : nil; NSString *s = d ? [[[NSString alloc] initWithData: d encoding: NSUTF8StringEncoding] autorelease] : nil; if (!s) return;
-    s = [s stringByReplacingOccurrencesOfString: @"\r\n" withString: @"\n"]; s = [s stringByReplacingOccurrencesOfString: @"\n" withString: @"\r\n"];
-    NSMutableData *u = [NSMutableData dataWithLength: [s length] * 2 + 2]; [s getCharacters: [u mutableBytes] range: NSMakeRange(0, [s length])];
-    W(WIN_COPY, .p = [u mutableBytes], .a = [s length]); _own = _seen = W(WIN_CLIPBOARD);
+- (NSString *) string: (NSString *) type from: (NSArray *) types {     // UTF-8, but Darling's AppKit writes strings of other types than text as UTF-16
+    NSData *d = [types containsObject: type] ? [_source selectionDataForType: type] : nil; if (![d length]) return nil;
+    return [[[NSString alloc] initWithData: d encoding: memchr([d bytes], 0, [d length]) ? NSUTF16LittleEndianStringEncoding : NSUTF8StringEncoding] autorelease];
+}
+- (void) setLocalTypes: (NSArray *) types {             // Windows gets everything at once, not when a program asks for it
+    NSString *s = [self string: text from: types], *h = [self string: html from: types], *link = [self string: @"public.url" from: types]; NSData *picture = nil; NSMutableData *u = nil;
+    for (NSString *t in @[png, tiff]) if (!picture && [types containsObject: t]) picture = [_source selectionDataForType: t];
+    if (link && !h && !picture) h = [NSString stringWithFormat: @"<a href=\"%@\">%@</a>", escaped(link), escaped([self string: @"public.url-name" from: types] ?: link)];
+    if (s ?: (s = picture ? nil : link)) {
+        s = [s stringByReplacingOccurrencesOfString: @"\r\n" withString: @"\n"]; s = [s stringByReplacingOccurrencesOfString: @"\n" withString: @"\r\n"]; u = [NSMutableData dataWithLength: [s length] * 2]; [s getCharacters: [u mutableBytes] range: NSMakeRange(0, [s length])];
+    }
+    if (![u length] && ![h length] && ![picture length]) return;
+    NSData *d = [h dataUsingEncoding: NSUTF8StringEncoding]; struct win_clip all[CLIP_KINDS] = {{[u bytes], [u length]}, {[d bytes], [d length]}, {[picture bytes], [picture length]}};
+    W(WIN_COPY, .p = all); _own = _seen = W(WIN_CLIPBOARD);
 }
 - (void) relinquish { _own = 0; }
-- (NSArray *) remoteTypes { return ![self ownsSelection] && W(WIN_PASTE) > 0 ? @[text] : @[]; }
+- (NSArray *) remoteTypes {
+    int64_t has = [self ownsSelection] ? 0 : W(WIN_CLIPBOARD, .a = 1); NSMutableArray *all = [NSMutableArray array];
+    if (has >> CLIP_TEXT & 1) [all addObject: text]; if (has >> CLIP_HTML & 1) [all addObject: html]; if (has >> CLIP_PICTURE & 1) [all addObject: png]; return all;
+}
 - (NSData *) remoteDataForType: (NSString *) type {
-    if (![type isEqualToString: text]) return nil;
-    int64_t n = W(WIN_PASTE); NSMutableData *u = [NSMutableData dataWithLength: n * 2 + 2]; n = MIN(n, W(WIN_PASTE, .p = [u mutableBytes], .a = n));
-    return [[[NSString stringWithCharacters: [u bytes] length: n] stringByReplacingOccurrencesOfString: @"\r\n" withString: @"\n"] dataUsingEncoding: NSUTF8StringEncoding];
+    int kind = [type isEqualToString: text] ? CLIP_TEXT : [type isEqualToString: html] ? CLIP_HTML : [type isEqualToString: png] ? CLIP_PICTURE : -1;
+    int64_t n = W(WIN_PASTE, .b = kind); if (n <= 0) return nil; NSMutableData *d = [NSMutableData dataWithLength: n]; [d setLength: MIN(n, W(WIN_PASTE, .b = kind, .p = [d mutableBytes], .a = n))];
+    if (kind != CLIP_TEXT) return d;
+    return [[[NSString stringWithCharacters: [d bytes] length: [d length] / 2] stringByReplacingOccurrencesOfString: @"\r\n" withString: @"\n"] dataUsingEncoding: NSUTF8StringEncoding];
 }
 - (void) setHostChangeHandler: (void (^)(void)) h { h = [h copy]; [_changed release]; _changed = h; }
 - (void) check { int64_t now = W(WIN_CLIPBOARD); if (now == _seen) return; _seen = now; if (_own) { _own = 0; [_source selectionLost]; } if (_changed) _changed(); }
@@ -77,7 +91,7 @@ static void waiting(CFRunLoopObserverRef o, CFRunLoopActivity a, void *self) { [
 - (instancetype) initWithConnectionID: (CGSConnectionID) number {
     if (!(self = [super initWithConnectionID: number])) return nil;
     int fd = (int) W(WIN_START); _source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState); _byHandle = [NSMutableDictionary new];
-    CFSocketContext c = {0, self}; CFSocketRef s = CFSocketCreateWithNative(NULL, fd, kCFSocketReadCallBack, readable, &c);
+    CFSocketContext c = {0, self}; CFSocketRef s = _socket = CFSocketCreateWithNative(NULL, fd, kCFSocketReadCallBack, readable, &c);
     CFRunLoopAddSource(CFRunLoopGetMain(), CFSocketCreateRunLoopSource(NULL, s, 0), kCFRunLoopCommonModes);
     CFRunLoopObserverContext o = {0, self}; CFRunLoopAddObserver(CFRunLoopGetMain(), CFRunLoopObserverCreate(NULL, kCFRunLoopBeforeWaiting, true, 0, waiting, &o), kCFRunLoopCommonModes);
     clipboard = [WindowsClipboard new]; _CGSHostClipboardStart(clipboard); [clipboard check];
@@ -134,9 +148,16 @@ static uint32_t key_character(void *c, uint32_t symbol) { return symbol >> 24 ==
 }
 
 // ---- events ----
+// While an edge is pulled the next size is always there already. A step takes long and the run loop serves one timer or port between two, so the page would
+// not get its new size before the end: it waits for a few of them in turn. So the loop has some time for itself after each step.
+static void rested(CFRunLoopTimerRef t, void *self) { ((WindowsConnection *) self)->_resting = NO; CFSocketEnableCallBacks(((WindowsConnection *) self)->_socket, kCFSocketReadCallBack); [(WindowsConnection *) self processPendingEvents]; }
 - (void) processPendingEvents {
-    static BOOL inside; if (inside || ![NSThread isMainThread]) return; inside = YES;
-    struct win_event e; while (W(WIN_EVENTS, .p = &e, .a = 1)) @autoreleasepool { [self event: &e]; }       // one at a time: handling it may read more
+    static BOOL inside; if (inside || _resting || ![NSThread isMainThread]) return; inside = YES;
+    struct win_event e; while (!_resting && W(WIN_EVENTS, .p = &e, .a = 1)) @autoreleasepool {       // one at a time: handling it may read more
+        [self event: &e]; if (e.kind != WE_FRAME || !e.code) continue;
+        _resting = YES; CFSocketDisableCallBacks(_socket, kCFSocketReadCallBack); CFRunLoopTimerContext c = {0, self};
+        CFRunLoopTimerRef t = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 0.01, 0, 0, 0, rested, &c); CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes); CFRelease(t);
+    }
     inside = NO;
     if ([[CGSConnection nativeObserver] respondsToSelector: @selector(nativeConnectionDidProcessEvents)]) [[CGSConnection nativeObserver] nativeConnectionDidProcessEvents];
 }
@@ -151,6 +172,7 @@ static uint32_t key_character(void *c, uint32_t symbol) { return symbol >> 24 ==
         @synchronized (self) { [_layout release]; _layout = nil; }
         [[NSDistributedNotificationCenter defaultCenter] postNotificationName: @"com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged" object: nil]; break;
     case WE_CLIPBOARD: [clipboard check]; break;
+    case WE_NOTE: case WE_OPEN: if ([observer respondsToSelector: @selector(nativeConnectionEvent:)]) [observer nativeConnectionEvent: (void *) e]; break;
     case WE_INACTIVE: _CGSNativeFocusReport(NO); if ([observer respondsToSelector: @selector(nativeConnectionFocusMovedToAnotherClient)]) [observer nativeConnectionFocusMovedToAnotherClient]; break;
     case WE_MOUSE: case WE_WHEEL: case WE_LEAVE: if (w) [self pointer: e window: w]; break;
     case WE_KEY: case WE_FLAGS: case WE_TEXT: [self key: e window: w]; break;
@@ -314,13 +336,15 @@ static uint32_t key_character(void *c, uint32_t symbol) { return symbol >> 24 ==
 - (BOOL) toplevelIsMiniaturized { return _info.minimized; }
 - (BOOL) toplevelFrameCoversDisplay: (CGRect) f { struct win_rect r = [self flip: f]; for (CGSScreen *s in [[_connection createScreens] autorelease]) if (CGRectEqualToRect(s.bounds, rect(r))) return YES; return NO; }
 - (CGError) setToplevelFullscreen: (BOOL) full force: (BOOL) force { if (_wantsFull != full) { _wantsFull = full; W(WIN_FULLSCREEN, .window = _handle, .a = full); [self read]; } return kCGErrorSuccess; }
+- (BOOL) zoomToplevel { return W(WIN_ZOOM, .window = _handle) != 0; }
+- (BOOL) toplevelIsZoomed { [self read]; return _info.maximized; }
 - (BOOL) toplevelFullscreenRequested { return _wantsFull; }
 - (BOOL) toplevelIsFullscreen { return _info.fullscreen; }
 
 - (CGError) setToplevelAlpha: (CGFloat) a { W(WIN_ALPHA, .window = _handle, .rect = {a}); return kCGErrorSuccess; }
 - (BOOL) toplevelWindowSystemComposites { return YES; }
 - (CGError) setToplevelContentsOpaque: (BOOL) opaque { return kCGErrorSuccess; }
-- (CGError) setToplevelCornerRadius: (CGFloat) radius { return [self style: WS_MAC_ROUND on: radius > 0]; }
+- (CGError) setToplevelCornerRadius: (CGFloat) radius { [self style: WS_MAC_SMALL_ROUND on: radius > 0 && radius <= 5]; return [self style: WS_MAC_ROUND on: radius > 5]; }
 - (CGError) setToplevelHasShadow: (BOOL) shadow { return kCGErrorSuccess; }     // Windows gives round windows one
 - (CGError) setToplevelShapeEmpty: (BOOL) empty { return [self setToplevelAlpha: empty ? 0 : 1]; }
 - (CGError) setToplevelIgnoresMouseEvents: (BOOL) ignores { return [self style: WS_MAC_CLICK_THROUGH on: ignores]; }

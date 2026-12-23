@@ -1,12 +1,17 @@
 // CGContextDrawTiledImage does nothing in Darling, so no web page had a repeated background picture or gradient.
 #import <CoreGraphics/CoreGraphics.h>
 #include <math.h>
+#include <string.h>
+#include <sys/param.h>
 
 // Many small tiles would be slow one by one: a picture of across * down of them.
 static CGImageRef sheet(CGImageRef image, size_t across, size_t down) {
     size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image); CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef c = CGBitmapContextCreate(NULL, w * across, h * down, 8, 0, rgb, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little); CGColorSpaceRelease(rgb); if (!c) return NULL;
-    for (size_t y = 0; y < down; y++) for (size_t x = 0; x < across; x++) CGContextDrawImage(c, CGRectMake(x * w, y * h, w, h), image);
+    CGContextDrawImage(c, CGRectMake(0, 0, w, h), image);   // the last rows in memory; the others are copies: the shadows of boxes have tiles one pixel wide, hundreds of them
+    uint8_t *p = CGBitmapContextGetData(c); size_t row = CGBitmapContextGetBytesPerRow(c), wide = w * 4, all = wide * across; if (!p) { CGContextRelease(c); return NULL; }
+    for (size_t y = h * (down - 1); y < h * down; y++) for (size_t x = wide; x < all; x *= 2) memcpy(p + y * row + x, p + y * row, MIN(x, all - x));
+    for (size_t y = 0; y < h * (down - 1); y++) memcpy(p + y * row, p + (h * (down - 1) + y % h) * row, all);
     CGImageRef r = CGBitmapContextCreateImage(c); CGContextRelease(c); return r;
 }
 static void drawTiled(CGContextRef c, CGRect tile, CGImageRef image) {

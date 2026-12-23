@@ -30,6 +30,8 @@ S="testsrc2=size=640x360:rate=30:duration=20"; A="sine=frequency=440:duration=20
 [ -e h264.mp4 ] || { X="-v error -y -f lavfi -i $S -f lavfi -i $A -pix_fmt yuv420p"
   ffmpeg $X -c:v libx264 -preset veryfast -g 30 -c:a aac -movflags +faststart h264.mp4 & ffmpeg $X -c:v libx264 -preset veryfast -g 30 -c:a aac -movflags frag_keyframe+empty_moov+default_base_moof frag.mp4 &
   ffmpeg $X -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 1M -g 60 -c:a libopus vp9.webm & ffmpeg -v error -y -f lavfi -i $A -c:a libmp3lame tone.mp3 & ffmpeg -v error -y -f lavfi -i $A -c:a aac tone.m4a & ffmpeg -v error -y -f lavfi -i $A tone.wav & wait; }
+# sound in six channels, which WebKit's own decoder refuses
+[ -e surround.webm ] || ffmpeg -v error -y -t 6 -i vp9.webm -c:v copy -af 'pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0' -c:a libopus -mapping_family 1 surround.webm
 # ways an MP4 can differ: index at the end, turned, no sound, other codecs; and bare AAC
 [ -e end.mp4 ] || { M="-v error -y -t 6 -i h264.mp4"; ffmpeg -v error -y -i h264.mp4 -c copy end.mp4 & ffmpeg -v error -y -display_rotation 90 -t 6 -i h264.mp4 -c copy -movflags +faststart turned.mp4 & ffmpeg $M -an -c copy mute.mp4 & ffmpeg -v error -y -i tone.m4a -c copy tone.aac &
   ffmpeg $M -c:v libx265 -x265-params log-level=error -preset ultrafast -tag:v hvc1 -c:a copy hevc.mp4 & ffmpeg $M -c:v libsvtav1 -preset 12 -c:a copy av1.mp4 & wait; }

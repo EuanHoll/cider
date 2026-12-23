@@ -2,7 +2,7 @@
 <div id=here></div><pre id=log></pre><script src=report.js></script>
 <script>
 // Plays each file by its address: size and length, start, pause, seek forwards and back, double speed, end, start again from the end. src-name,name plays only those.
-const all = [['h264.mp4', 20, '640x360'], ['end.mp4', 20, '640x360'], ['frag.mp4', 20, '640x360'], ['turned.mp4', 6, '360x640'], ['mute.mp4', 6, '640x360'], ['hevc.mp4', 6, '640x360'], ['av1.mp4', 6, '640x360'], ['vp9.webm', 20, '640x360'],
+const all = [['h264.mp4', 20, '640x360'], ['end.mp4', 20, '640x360'], ['frag.mp4', 20, '640x360'], ['turned.mp4', 6, '360x640'], ['mute.mp4', 6, '640x360'], ['hevc.mp4', 6, '640x360'], ['av1.mp4', 6, '640x360'], ['vp9.webm', 20, '640x360'], ['surround.webm', 6, '640x360'],
   ['tone.mp3', 20], ['tone.m4a', 20], ['tone.wav', 20], ['tone.aac', 20]], only = location.pathname.replace(/.*src[-.](html)?/, ''), wait = ms => new Promise(r => setTimeout(r, ms))
 const till = (v, e, ms = 5000) => new Promise((r, no) => { v.addEventListener(e, r, { once: true }); setTimeout(() => no('no ' + e + ' in ' + ms + ' ms at ' + v.currentTime.toFixed(2) + ' ready ' + v.readyState), ms) })
 async function check([f, length, size]) {

@@ -45,7 +45,7 @@ checks = []
 def check(name, ok, more=''): checks.append(bool(ok)); print(('ok    ' if ok else 'FAILED ') + name, '' if ok else more[-8:] if isinstance(more, list) else more, flush=True)
 
 def scene(name, test, **env):                           # one more program, with another window (see test.m)
-    a = App(build / 'appkit' / 'window', name, **env); ready = a.wait('^ready', seconds=25); end = time.time() + 5
+    a = App(build / 'appkit' / 'window', name, **env); ready = a.wait('^scene$', seconds=25); end = time.time() + 5
     while ready and not a.windows() and time.time() < end: time.sleep(.05)
     time.sleep(1); h = a.windows(); check(name + ': starts', ready and h, a.lines)
     if h: test(a, h, lambda x, y, i=0: user.SendMessageW(h[i], 0x84, 0, at(client(h[i])[0] + x, client(h[i])[1] + y)))
@@ -53,7 +53,9 @@ def scene(name, test, **env):                           # one more program, with
 def click_in(h, x, y):
     for m, b in (0x201, 1), (0x202, 0): user.PostMessageW(h, m, b, at(x, y))
 def hidden(a, h, hit):                                  # like Safari: the content reaches the top, only the buttons remain
-    capture(h[0], '7 hidden title bar.png'); check('hidden: no title bar for Windows, but its zoom button and edge', (hit(240, 14), hit(55, 11), hit(100, 1)) == (1, 9, 12), (hit(240, 14), hit(55, 11), hit(100, 1)))
+    now = lambda: (hit(240, 14), hit(55, 11), hit(100, 1)); end = time.time() + 5
+    while now() != (1, 9, 12) and time.time() < end: time.sleep(.1)
+    capture(h[0], '7 hidden title bar.png'); check('hidden: no title bar for Windows, but its zoom button and edge', now() == (1, 9, 12), now())
     end = time.time() + 5
     while not (strip := user.GetWindow(h[0], 5)) and time.time() < end: time.sleep(.05)
     if not strip: return check('hidden: has a menu bar', False)

@@ -1,6 +1,8 @@
 // What Safari expects of files and Linux does differently, for saving downloads.
 #import "sow.h"
+#include <errno.h>
 #include <limits.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <unistd.h>
@@ -29,6 +31,10 @@ static BOOL (*old_value)(NSURL *, SEL, id *, NSString *, NSError **);
 static BOOL value(NSURL *self, SEL s, id *v, NSString *key, NSError **e) { BOOL ok = old_value(self, s, v, key, e); if (ok && v) *v = better(self, key, *v); return ok; }
 static BOOL (*old_setValue)(NSURL *, SEL, id, NSString *, NSError **);
 static BOOL setValue(NSURL *self, SEL s, id v, NSString *key, NSError **e) {
+    if ([key isEqual:NSURLQuarantinePropertiesKey] && self.isFileURL) {      // the Mac's form: flags (from the web); when; by whom. cider.exe adds Windows' own mark
+        const char *p = self.path.fileSystemRepresentation; if (!v || v == [NSNull null]) return !removexattr(p, "com.apple.quarantine", 0) || errno == ENOATTR;
+        char t[80]; snprintf(t, sizeof t, "0081;%lx;Safari;", (long)time(NULL)); return !setxattr(p, "com.apple.quarantine", t, strlen(t), 0, 0);
+    }
     if ([key isEqual:NSURLCreationDateKey] && [v isKindOfClass:[NSDate class]] && self.isFileURL) { double t = [v timeIntervalSince1970]; setxattr(self.path.fileSystemRepresentation, CREATED, &t, sizeof t, 0, 0); }
     return old_setValue(self, s, v, key, e);
 }

@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><title>Selecting</title><style>body{font:18px Helvetica;margin:20px;width:900px}div,p{margin:8px 0}.b{font-weight:bold}</style>
+<p>Plain paragraph with several words to select.</p>
+<div class=b><span>Name in a span</span></div>
+<div style="display:flex"><span class=b>Name in a flex row</span><button>Button beside it</button></div>
+<div style="position:relative;z-index:1"><span class=b>Name in a layer of its own</span></div>
+<div style="will-change:transform"><span class=b>Name in a composited layer</span></div>
+<div style="user-select:none">This one cannot be selected</div>
+<div><a href="#x" class=b>Name that is a link</a> and text after it</div>
+<div style="overflow:hidden;border-radius:9px"><span class=b>Name in a clipped box</span></div>
+<p id=o>-</p><script>document.onselectionchange=()=>o.textContent='selected: ['+getSelection()+']'</script>

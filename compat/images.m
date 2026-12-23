@@ -97,7 +97,7 @@ __attribute__((constructor)) static void install(void) {
 
 // A small picture whose middle is stretched is drawn once, at its own size, as on a Mac. Darling draws each of its nine parts at the size of
 // the result: for a rounded plate as wide as the window that is 700 times the picture, and seconds of work.
-static char plainKey;
+static char plainKey, piecesKey;
 static BOOL (*old_ninePart)(NSImage *, SEL, NSRect, NSRect, NSCompositingOperation, CGFloat);
 static BOOL ninePart(NSImage *self, SEL s, NSRect to, NSRect from, NSCompositingOperation op, CGFloat fraction) {
     NSCustomImageRep *rep = (id)self.representations.firstObject; NSEdgeInsets caps = self.capInsets; NSSize size = self.size; CGContextRef port = [[NSGraphicsContext currentContext] graphicsPort];
@@ -112,12 +112,30 @@ static BOOL ninePart(NSImage *self, SEL s, NSRect to, NSRect from, NSCompositing
         CGContextScaleCTM([[NSGraphicsContext currentContext] graphicsPort], w / size.width, h / size.height); NSRect all = {NSZeroPoint, size};
         [self drawInRect:all fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1]; [NSGraphicsContext restoreGraphicsState];
         plain = [[[NSImage alloc] initWithSize:size] autorelease]; bits.size = size; [plain addRepresentation:bits]; plain.capInsets = caps; plain.resizingMode = self.resizingMode;
-        objc_setAssociatedObject(self, &plainKey, @[key, plain], OBJC_ASSOCIATION_RETAIN);
+        objc_setAssociatedObject(plain, &piecesKey, [NSMutableDictionary dictionary], OBJC_ASSOCIATION_RETAIN); objc_setAssociatedObject(self, &plainKey, @[key, plain], OBJC_ASSOCIATION_RETAIN);
     }
     return old_ninePart(plain, s, to, from, op, fraction);
 }
+// A piece of a bitmap is cut out of it. Darling draws it into a new window first, on Windows a real one: with nine pieces for each plate that was
+// more than half of the time it took to draw Safari's window.
+static void (*old_plain)(NSImage *, SEL, NSRect, NSRect, NSCompositingOperation, CGFloat);
+static NSImage *piece(NSImage *self, NSRect from) {
+    NSArray *reps = self.representations; NSBitmapImageRep *bits = reps.firstObject; NSSize size = self.size; NSMutableDictionary *kept = objc_getAssociatedObject(self, &piecesKey); NSValue *key = [NSValue valueWithRect:from];
+    if (kept[key]) return kept[key];
+    if (NSIsEmptyRect(from) || NSEqualRects(from, (NSRect){NSZeroPoint, size}) || reps.count != 1 || ![bits isKindOfClass:[NSBitmapImageRep class]] || self.isFlipped || self.backgroundColor.alphaComponent > 0 || bits.isPlanar || bits.bitsPerPixel != 32 || bits.samplesPerPixel != 4) return nil;
+    double sx = bits.pixelsWide / size.width, sy = bits.pixelsHigh / size.height, x = from.origin.x * sx, y = (size.height - NSMaxY(from)) * sy, w = from.size.width * sx, h = from.size.height * sy; const uint8_t *data = bits.bitmapData;
+    if (!data || fabs(x - round(x)) + fabs(y - round(y)) + fabs(w - round(w)) + fabs(h - round(h)) > 0.01 || round(x) < 0 || round(y) < 0 || round(x) + round(w) > bits.pixelsWide || round(y) + round(h) > bits.pixelsHigh) return nil;
+    NSInteger W = round(w), H = round(h), row = bits.bytesPerRow;
+    NSBitmapImageRep *part = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:W pixelsHigh:H bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:bits.colorSpaceName bitmapFormat:bits.bitmapFormat bytesPerRow:W * 4 bitsPerPixel:32] autorelease];
+    for (NSInteger i = 0; i < H; i++) memcpy(part.bitmapData + i * W * 4, data + ((NSInteger)round(y) + i) * row + (NSInteger)round(x) * 4, W * 4);
+    NSImage *image = [[[NSImage alloc] initWithSize:from.size] autorelease]; part.size = from.size; [image addRepresentation:part]; image.cacheMode = self.cacheMode; kept[key] = image; return image;
+}
+static void drawPlain(NSImage *self, SEL s, NSRect to, NSRect from, NSCompositingOperation op, CGFloat fraction) {
+    NSImage *part = NSIsEmptyRect(from) ? nil : piece(self, from); if (part) old_plain(part, s, to, NSZeroRect, op, fraction); else old_plain(self, s, to, from, op, fraction);
+}
 __attribute__((constructor)) static void installNinePart(void) {
     Method m = class_getInstanceMethod([NSImage class], sel_registerName("_drawNinePartInRect:fromRect:operation:fraction:")); if (m) old_ninePart = (void *)method_setImplementation(m, (IMP)ninePart);
+    m = class_getInstanceMethod([NSImage class], sel_registerName("_drawPlainInRect:fromRect:operation:fraction:")); if (m) old_plain = (void *)method_setImplementation(m, (IMP)drawPlain);
 }
 
 // Some of Safari's PDF pictures hold a photo of many megapixels for a small card, which takes seconds to decode. What was slow once is kept on disk.
@@ -139,3 +157,7 @@ static BOOL drawPDF(NSPDFImageRep *self, SEL s, NSRect r) {
     CGImageRef image = CGBitmapContextCreateImage(c); CGContextDrawImage(port, NSRectToCGRect(r), image); CGImageRelease(image); CGContextRelease(c); return YES;
 }
 __attribute__((constructor)) static void installPDF(void) { old_drawPDF = (void *)method_setImplementation(class_getInstanceMethod([NSPDFImageRep class], @selector(drawInRect:)), (IMP)drawPDF); }
+
+// Safari draws the small icons of a bookmark folder this way into a picture that runs from the top down, and counts on it that they come out upright.
+static void drawUpright(NSImage *self, SEL s, NSRect r) { [self drawInRect:r fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil]; }
+__attribute__((constructor)) static void installUpright(void) { method_setImplementation(class_getInstanceMethod([NSImage class], @selector(drawInRect:)), (IMP)drawUpright); }

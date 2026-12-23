@@ -4,6 +4,8 @@
 #import <ImageIO/ImageIO.h>
 #include <dlfcn.h>
 #include "../codecs/pictures.h"
+#include "../native/media/media.h"
+#include <elfcalls.h>
 
 @interface O2DataProvider : NSObject @end
 @interface O2ImageSource : NSObject { O2DataProvider *_provider; NSDictionary *_options; }
@@ -76,10 +78,38 @@ static void freePixels(void *info, const void *data, size_t size) { free((void *
 }
 @end
 
+// HEIC, which Safari's own background pictures are: read by Windows (native/src/media.cpp), as Cider ships no decoder for it.
+static uint64_t (*mediaCall)(uint32_t what, uint64_t argument);
+static BOOL windowsReads(struct media_picture *p) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ const struct elf_calls **e = dlsym(RTLD_DEFAULT, "_elfcalls"); void *l = e && *e ? (*e)->dlopen("cider-media") : NULL; if (l) mediaCall = (*e)->dlsym(l, "media_call"); });
+    return mediaCall && mediaCall(MEDIA_PICTURE, (uint64_t)p) == 1;
+}
+static BOOL isHEIC(CFDataRef d) {
+    const uint8_t *b = CFDataGetBytePtr(d); size_t n = CFDataGetLength(d); if (n < 16 || memcmp(b + 4, "ftyp", 4)) return NO;
+    size_t size = MIN(n, (size_t)(b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3])); for (size_t i = 8; i + 4 <= size; i += 4) if (!memcmp(b + i, "hei", 3)) return YES;
+    return NO;
+}
+@interface SOWHEICSource : O2ImageSource { @public CFDataRef _data; int _width, _height; } @end
+@implementation SOWHEICSource
+- (void)dealloc { if (_data) CFRelease(_data); [super dealloc]; }
+- (CFStringRef)type { return CFSTR("public.heic"); }
+- (NSUInteger)count { return 1; }
+- (CFDictionaryRef)copyPropertiesAtIndex:(NSUInteger)i options:(CFDictionaryRef)o { return i ? NULL : (CFDictionaryRef)[@{ (id)kCGImagePropertyPixelWidth: @(_width), (id)kCGImagePropertyPixelHeight: @(_height) } retain]; }
+- (id)createImageAtIndex:(NSUInteger)i options:(CFDictionaryRef)o {
+    size_t n = (size_t)_width * _height * 4; uint32_t *pixels = i ? NULL : malloc(n); struct media_picture p = { CFDataGetBytePtr(_data), CFDataGetLength(_data), pixels, _width, _height }; if (!pixels) return nil;
+    if (!windowsReads(&p)) { free(pixels); return nil; }
+    CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels, n, freePixels); CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGImageRef image = CGImageCreate(_width, _height, 8, 32, _width * 4, space, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst, data, NULL, false, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(space); CGDataProviderRelease(data); return (id)image;
+}
+@end
+
 static id (*old_newSource)(id, SEL, O2DataProvider *, CFDictionaryRef);
 static id newSource(id self, SEL s, O2DataProvider *provider, CFDictionaryRef options) {
-    CFDataRef data = provider && codecs() ? O2DataProviderCopyData(provider) : NULL;
-    sow_picture *p = data ? openPicture(CFDataGetBytePtr(data), CFDataGetLength(data), readPNG) : NULL;
+    CFDataRef data = provider ? O2DataProviderCopyData(provider) : NULL; struct media_picture heic = { data ? CFDataGetBytePtr(data) : NULL, data ? CFDataGetLength(data) : 0 };
+    if (data && isHEIC(data) && windowsReads(&heic)) { SOWHEICSource *h = [[SOWHEICSource alloc] initWithDataProvider:provider options:(id)options]; h->_data = data; h->_width = heic.width; h->_height = heic.height; return h; }
+    sow_picture *p = data && codecs() ? openPicture(CFDataGetBytePtr(data), CFDataGetLength(data), readPNG) : NULL;
     if (!p) { if (data) CFRelease(data); return old_newSource(self, s, provider, options); }
     SOWPictureSource *source = [[SOWPictureSource alloc] initWithDataProvider:provider options:(id)options];
     source->_data = data; source->_picture = p; source->_info = pictureInfo(p); return source;
@@ -100,7 +130,15 @@ static void setHeader(id self, SEL s, NSString *value, NSString *field) {
         for (NSString *t in @[@"image/jxl,", @"image/heic,", @"image/heic-sequence,"]) value = [value stringByReplacingOccurrencesOfString:t withString:@""];
     old_setHeader(self, s, value, field);
 }
+// Darling's PNG reader takes no notice of where the data ends. A picture that is still loading, or a broken one, ended the page.
+static id (*old_png)(id, SEL, NSUInteger, NSDictionary *);
+static id png(id self, SEL s, NSUInteger i, NSDictionary *o) {
+    NSData *d = nil; object_getInstanceVariable(self, "_png", (void **)&d); const uint8_t *b = d.bytes; NSUInteger n = d.length, at = 8; BOOL whole = NO;
+    while (!whole && at + 12 <= n) { uint32_t size = b[at] << 24 | b[at + 1] << 16 | b[at + 2] << 8 | b[at + 3]; if (size > n - at - 12) break; whole = !memcmp(b + at + 4, "IEND", 4); at += 12 + (NSUInteger)size; }
+    return whole ? old_png(self, s, i, o) : nil;
+}
 __attribute__((constructor)) static void install(void) {
+    Method p = class_getInstanceMethod(objc_getClass("O2ImageSource_PNG"), @selector(createImageAtIndex:options:)); if (p) old_png = (void *)method_setImplementation(p, (IMP)png);
     Method m = class_getClassMethod(objc_getClass("O2ImageSource"), sel_registerName("newImageSourceWithDataProvider:options:"));
     if (m) *(IMP *)&old_newSource = method_setImplementation(m, (IMP)newSource);
     if ((m = class_getInstanceMethod([NSMutableURLRequest class], @selector(setValue:forHTTPHeaderField:)))) *(IMP *)&old_setHeader = method_setImplementation(m, (IMP)setHeader);

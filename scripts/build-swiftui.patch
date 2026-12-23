@@ -1,0 +1,157 @@
+diff --git a/Sources/OpenAttributeGraphCxx/Attribute/OAGAttribute.cpp b/Sources/OpenAttributeGraphCxx/Attribute/OAGAttribute.cpp
+index 59b2472..be4cf26 100644
+--- a/Sources/OpenAttributeGraphCxx/Attribute/OAGAttribute.cpp
++++ b/Sources/OpenAttributeGraphCxx/Attribute/OAGAttribute.cpp
+@@ -12,6 +12,7 @@
+ #include <cstdlib>
+ #include <optional>
+ #include <pthread.h>
++#include <unordered_map>
+ #include <vector>
+ 
+ const OAGAttribute OAGAttributeNil = OAGAttribute(OAG::AttributeID::Kind::Null);
+@@ -72,7 +73,6 @@ struct StoredAttribute {
+     ObservedGeneration *observers;
+     OAGSubgraphRef subgraph;
+     OAGGraphRef graph;
+-    StoredAttribute *next;
+     OAGAttribute defaultSource = OAGAttributeNil;
+     // The flags set with OAGGraphSetFlags (SwiftUI marks attributes as transactional, removable, ...).
+     uint8_t flags = 0;
+@@ -80,21 +80,28 @@ struct StoredAttribute {
+     // value (a rule with an empty value type never does). Together with needsEvaluation it tells a subgraph update
+     // which flagged attributes still have to run.
+     bool evaluated = false;
+-    // The subgraph of the attribute was invalidated: the attribute no longer takes part in subgraph updates.
+-    bool subgraphInvalid = false;
+     // What OAGGraphGetAttributeInfo hands out; created on first use and kept for the life of the attribute.
+     OAGAttributeType *typeInfo = nullptr;
++    // The last walk of invalidateObservers that came by here.
++    uint64_t walk = 0;
+ };
+ 
+ pthread_mutex_t attributeLock = PTHREAD_MUTEX_INITIALIZER;
+-StoredAttribute *attributes = nullptr;
+-uint32_t nextAttributeID = 4;
++// Every attribute there is, by its ID: they are 4, 8, 12, ... (never destroyed, threads may still run at exit).
++auto &attributes = *new std::vector<StoredAttribute *>;
++// The attributes of each subgraph that was not invalidated, in the order of their creation.
++auto &subgraphAttributes = *new std::unordered_map<OAGSubgraphRef, std::vector<StoredAttribute *>>;
+ 
+ StoredAttribute *findAttribute(OAGAttribute id) {
+-    for (auto *entry = attributes; entry != nullptr; entry = entry->next) {
+-        if (entry->id == id) return entry;
+-    }
+-    return nullptr;
++    const size_t index = static_cast<size_t>(id) / 4 - 1; // 0 becomes too large
++    return id % 4 == 0 && index < attributes.size() ? attributes[index] : nullptr;
++}
++
++// Called with attributeLock held.
++void addAttribute(StoredAttribute *entry) {
++    attributes.push_back(entry);
++    entry->id = static_cast<OAGAttribute>(attributes.size() * 4);
++    if (entry->subgraph != nullptr) subgraphAttributes[entry->subgraph].push_back(entry);
+ }
+ 
+ // A value taken out of an attribute to be destroyed once attributeLock is released: destroying a value can run
+@@ -140,20 +147,20 @@ ObservedGeneration *findOrAddObserver(StoredAttribute *input, OAGAttribute owner
+ // Called with attributeLock held. A changed input makes every cached rule that
+ // observed it stale, including rules that depend on those rules transitively.
+ void invalidateObservers(StoredAttribute *source) {
+-    std::vector<OAGAttribute> pending{source->id};
+-    std::vector<OAGAttribute> visited;
++    static uint64_t walk = 0;
++    static auto &pending = *new std::vector<StoredAttribute *>;
++    source->walk = ++walk;
++    pending.push_back(source);
+     while (!pending.empty()) {
+-        const OAGAttribute id = pending.back();
++        auto *input = pending.back();
+         pending.pop_back();
+-        if (std::find(visited.begin(), visited.end(), id) != visited.end()) continue;
+-        visited.push_back(id);
+-        auto *input = findAttribute(id);
+-        if (input == nullptr) continue;
+         for (auto *observer = input->observers; observer != nullptr; observer = observer->next) {
+             auto *rule = findAttribute(observer->owner);
+             if (rule == nullptr || rule->updating) continue;
+             rule->needsEvaluation = true;
+-            pending.push_back(rule->id);
++            if (rule->walk == walk) continue;
++            rule->walk = walk;
++            pending.push_back(rule);
+         }
+     }
+ }
+@@ -165,11 +172,10 @@ OAGAttribute create_offset_attribute(OAGAttribute attribute, uint64_t offset, st
+         pthread_mutex_unlock(&attributeLock);
+         return OAGAttributeNil;
+     }
+-    auto *entry = new StoredAttribute{nextAttributeID, nullptr, nullptr, false, 0,
++    auto *entry = new StoredAttribute{0, nullptr, nullptr, false, 0,
+                                       nullptr, nullptr, false, false, attribute, OAGAttributeNil, offset,
+-                                      0, nullptr, nullptr, nullptr, attributes, defaultSource};
+-    nextAttributeID += 4;
+-    attributes = entry;
++                                      0, nullptr, nullptr, nullptr, defaultSource};
++    addAttribute(entry);
+     pthread_mutex_unlock(&attributeLock);
+     return entry->id;
+ }
+@@ -221,26 +227,28 @@ std::vector<OAGAttribute> OAGAttributesOfSubgraphs(const std::vector<OAGSubgraph
+                                                    bool onlyDirty) {
+     std::vector<OAGAttribute> result;
+     pthread_mutex_lock(&attributeLock);
+-    for (auto *entry = attributes; entry != nullptr; entry = entry->next) {
+-        if (entry->subgraph == nullptr || entry->subgraphInvalid || (entry->flags & flags) == 0) continue;
+-        if (std::find(subgraphs.begin(), subgraphs.end(), entry->subgraph) == subgraphs.end()) continue;
+-        if (onlyDirty) {
+-            const bool isRule = entry->ruleIndex != 0 && entry->body != nullptr;
+-            if (!isRule || entry->updating || (entry->evaluated && !entry->needsEvaluation)) continue;
++    for (const auto subgraph : subgraphs) {
++        const auto found = subgraphAttributes.find(subgraph);
++        if (found == subgraphAttributes.end()) continue;
++        for (auto *entry : found->second) {
++            if ((entry->flags & flags) == 0) continue;
++            if (onlyDirty) {
++                const bool isRule = entry->ruleIndex != 0 && entry->body != nullptr;
++                if (!isRule || entry->updating || (entry->evaluated && !entry->needsEvaluation)) continue;
++            }
++            result.push_back(entry->id);
+         }
+-        result.push_back(entry->id);
+     }
+     pthread_mutex_unlock(&attributeLock);
+-    // The list is newest first; evaluate in creation order, as inputs are created before the rules that read them.
+-    std::reverse(result.begin(), result.end());
++    // Evaluate in creation order, as inputs are created before the rules that read them.
++    std::sort(result.begin(), result.end());
++    result.erase(std::unique(result.begin(), result.end()), result.end()); // a subgraph may be listed twice
+     return result;
+ }
+ 
+ void OAGAttributesInvalidateSubgraph(OAGSubgraphRef subgraph) {
+     pthread_mutex_lock(&attributeLock);
+-    for (auto *entry = attributes; entry != nullptr; entry = entry->next) {
+-        if (entry->subgraph == subgraph) entry->subgraphInvalid = true;
+-    }
++    subgraphAttributes.erase(subgraph);
+     pthread_mutex_unlock(&attributeLock);
+ }
+ 
+@@ -383,12 +391,9 @@ OAGAttribute OAGGraphCreateAttribute(long index, const void *body, const void *
+     auto *entry = new StoredAttribute{0, type, storage, value != nullptr, isRule ? index : 0,
+                                       bodyStorage, bodyType, false, isRule && bodyStorage != nullptr,
+                                       OAGAttributeNil, OAGAttributeNil, 0,
+-                                      value != nullptr ? 1u : 0u, nullptr, subgraph, graph, nullptr};
++                                      value != nullptr ? 1u : 0u, nullptr, subgraph, graph};
+     pthread_mutex_lock(&attributeLock);
+-    entry->id = nextAttributeID;
+-    nextAttributeID += 4;
+-    entry->next = attributes;
+-    attributes = entry;
++    addAttribute(entry);
+     pthread_mutex_unlock(&attributeLock);
+     return entry->id;
+ }

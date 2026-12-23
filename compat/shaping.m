@@ -1,5 +1,5 @@
 // Darling's CoreText places one glyph for each character, from left to right. Lines with letters that join, reorder or combine
-// (Arabic, Hebrew, Hindi, Thai, ...) get their runs made anew here, by libsow_text.dylib (text/).
+// (Arabic, Hebrew, Hindi, Thai, ..., and accents that are characters of their own) get their runs made anew here, by libsow_text.dylib (text/).
 #import <Foundation/Foundation.h>
 #import <CoreText/CoreText.h>
 #include <CoreFoundation/CFRuntime.h>
@@ -7,6 +7,7 @@
 #include <objc/runtime.h>
 #include <unicode/ubidi.h>
 #include "../text/shape.h"
+#import "emoji.h"
 
 struct Object { CFRuntimeBase base; CFMutableDictionaryRef values; }; // Darling's CTLine and CTRun
 #define VALUES(x) ((NSMutableDictionary *)((struct Object *)(x))->values)
@@ -14,7 +15,7 @@ static NSString *const Status = @"SOWStatus", *const Origins = @"SOWOrigins";
 enum { RightToLeft = 1, NonMonotonic = 2, HasOrigins = 16 };
 
 static BOOL needsShaping(const UniChar *t, CFIndex n) {
-    for (CFIndex i = 0; i < n; i++) { UniChar c = t[i]; if (c >= 0x590 && (c < 0x10a0 || (c >= 0x1780 && c < 0x18b0) || (c >= 0x1900 && c < 0x1c80) || (c >= 0xa800 && c < 0xabff) || (c >= 0xfb1d && c < 0xfe00) || (c >= 0xfe70 && c < 0xfeff))) return YES; }
+    for (CFIndex i = 0; i < n; i++) { UniChar c = t[i]; if (SOWEmojiLength(t, n, i) || c >= 0x300 && c < 0x370 || (c >= 0x1ab0 && c < 0x1b00) || (c >= 0x1dc0 && c < 0x1e00) || (c >= 0x20d0 && c < 0x2100) || (c >= 0xfe20 && c < 0xfe30) || c >= 0x590 && (c < 0x10a0 || (c >= 0x1780 && c < 0x18b0) || (c >= 0x1900 && c < 0x1c80) || (c >= 0xa800 && c < 0xabff) || (c >= 0xfb1d && c < 0xfe00) || (c >= 0xfe70 && c < 0xfeff))) return YES; }
     return NO;
 }
 struct Piece { CFIndex from, count; UBiDiLevel level; unsigned script; CTRunRef run; CTFontRef font; };
@@ -34,10 +35,12 @@ static void shape(CTLineRef line, int forced) {
         const UBiDiLevel *l = U_SUCCESS(e) ? ubidi_getLevels(b, &e) : NULL; if (l && U_SUCCESS(e)) memcpy(levels, l, range.length); ubidi_close(b);
     }
     // Pieces of one direction, script and font. A character that the font lacks has a run of its own with another font; these are joined again.
-    NSArray *runs = VALUES(line)[@"KTLineRuns"]; struct Piece *p = calloc(range.length + 1, sizeof *p); CFIndex n = 0;
+    NSArray *runs = VALUES(line)[@"KTLineRuns"]; struct Piece *p = calloc(range.length + 1, sizeof *p); CFIndex n = 0, next = 0;
     for (id r in runs) {
         CFRange own = CTRunGetStringRange((CTRunRef)r); own.location -= range.location; CTFontRef font = (CTFontRef)[(NSDictionary *)CTRunGetAttributes((CTRunRef)r) objectForKey:(id)kCTFontAttributeName];
         for (CFIndex i = own.location; i < own.location + own.length && i < range.length; i++) {
+            if (i < next) continue; CFIndex e = SOWEmojiLength(t, range.length, i); CTFontRef color = e && font ? SOWEmojiFont(CTFontGetSize(font)) : NULL;      // with all that is joined to it
+            if (color) { struct Piece *l = n ? p + n - 1 : NULL; next = i + e; if (l && l->from + l->count == i && l->level == levels[i] && l->font == color) l->count += e; else p[n++] = (struct Piece){ i, e, levels[i], 0, (CTRunRef)r, color }; continue; }
             BOOL pair = i + 1 < range.length && CFStringIsSurrogateHighCharacter(t[i]) && CFStringIsSurrogateLowCharacter(t[i + 1]); unsigned s = script(pair ? CFStringGetLongCharacterForSurrogatePair(t[i], t[i + 1]) : t[i]);
             struct Piece *l = n ? p + n - 1 : NULL;
             if (l && l->from + l->count == i && l->level == levels[i] && (!s || !l->script || s == l->script) && (l->run == (CTRunRef)r || (l->font && font && CFEqual(l->font, font)))) { l->count++; if (s) l->script = s; }
@@ -60,6 +63,7 @@ static void shape(CTLineRef line, int forced) {
         NSMutableDictionary *d = [[VALUES(q.run) mutableCopy] autorelease];
         d[@"KTRunGlyphs"] = [NSData dataWithBytes:glyphs length:c * sizeof *glyphs]; d[@"KTRunPositions"] = [NSData dataWithBytes:at length:c * sizeof *at]; d[@"KTRunAdvances"] = [NSData dataWithBytes:advances length:c * sizeof *advances];
         d[@"KTRunIndices"] = [NSData dataWithBytes:indices length:c * sizeof *indices]; d[@"KTRunGlyphCount"] = @(c); d[@"KTRunRangeLocation"] = @(range.location + q.from); d[@"KTRunRangeLength"] = @(q.count); d[@"KTRunWidth"] = @(width - start);
+        if (q.font != (CTFontRef)a[(id)kCTFontAttributeName]) { NSMutableDictionary *b = [[a mutableCopy] autorelease]; b[(id)kCTFontAttributeName] = (id)q.font; d[@"KTRunAttributes"] = b; }
         d[Status] = @((rtl ? RightToLeft : 0) | (origins ? HasOrigins : 0)); if (origins) d[Origins] = [NSData dataWithBytes:shift length:c * sizeof *shift];
         struct Object *o = (void *)_CFRuntimeCreateInstance(kCFAllocatorDefault, CFGetTypeID(q.run), sizeof *o - sizeof(CFRuntimeBase), NULL); o->values = (CFMutableDictionaryRef)[d retain];
         [made addObject:(id)o]; CFRelease(o); free(g); free(glyphs); free(at); free(shift); free(advances); free(indices);
@@ -104,3 +108,18 @@ __attribute__((constructor)) static void SOWInstallFontEquality(void) {
     Class c = objc_getClass("KTFont"); if (!c) return;
     class_addMethod(c, @selector(isEqual:), (IMP)fontsEqual, "c@:@"); class_addMethod(c, @selector(hash), (IMP)fontHash, "Q@:");
 }
+
+// Three functions of Apple's text library that Darling answers by ending the program. Safari's favourites bar asks for the first.
+extern CTLineRef CTLineCreateWithString(CFStringRef, CFDictionaryRef), CTLineCreateTruncatedLineWithTokenHandler(CTLineRef, double, CTLineTruncationType, CTLineRef (^)(CFIndex, CFDictionaryRef)); extern bool CTLineIsRightToLeft(CTLineRef);
+static CTLineRef stringLine(CFStringRef t, CFDictionaryRef how) {
+    if (!t) return NULL; NSMutableDictionary *d = how ? [[(NSDictionary *)how mutableCopy] autorelease] : [NSMutableDictionary dictionary]; if (!d[(id)kCTFontAttributeName]) d[(id)kCTFontAttributeName] = [(id)CTFontCreateWithName(CFSTR("Helvetica"), 12, NULL) autorelease];
+    CFAttributedStringRef a = CFAttributedStringCreate(NULL, t, (CFDictionaryRef)d); CTLineRef l = a ? attributedLine(a) : NULL; if (!l) fprintf(stderr, "[gap] no line for a text of %ld letters\n", CFStringGetLength(t)); if (a) CFRelease(a); return l;
+}
+static CTLineRef shortLine(CTLineRef l, double width, CTLineTruncationType kind, CTLineRef (^token)(CFIndex, CFDictionaryRef)) {
+    CFArrayRef runs = CTLineGetGlyphRuns(l); CFIndex n = CFArrayGetCount(runs); CFDictionaryRef how = n ? CTRunGetAttributes((CTRunRef)CFArrayGetValueAtIndex(runs, kind == kCTLineTruncationStart ? 0 : n - 1)) : NULL;
+    CTLineRef dots = token ? token(CTLineGetStringRange(l).length, how) : NULL, mine = dots ? NULL : stringLine(CFSTR("\u2026"), how), r = CTLineCreateTruncatedLine(l, width, kind, dots ?: mine); if (mine) CFRelease(mine); return r;
+}
+static bool leftward(CTLineRef l) { CFArrayRef runs = CTLineGetGlyphRuns(l); for (CFIndex i = 0; i < CFArrayGetCount(runs); i++) if (!(CTRunGetStatus((CTRunRef)CFArrayGetValueAtIndex(runs, i)) & kCTRunStatusRightToLeft)) return false; return CFArrayGetCount(runs) > 0; }
+// a view that is drawn without a window has no context: no picture then, as on the Mac
+static CGImageRef pictureOf(CGContextRef c) { return c ? CGBitmapContextCreateImage(c) : NULL; }
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } iLines[] = { { pictureOf, CGBitmapContextCreateImage }, { stringLine, CTLineCreateWithString }, { shortLine, CTLineCreateTruncatedLineWithTokenHandler }, { leftward, CTLineIsRightToLeft } };

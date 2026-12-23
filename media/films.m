@@ -1,8 +1,7 @@
 // <video src> and <audio src>: AVURLAsset, AVPlayerItem, AVPlayer and AVPlayerLayer for films and sounds on the web. Darling's own player opens
-// local files only. This one reads MP4, MP3, AAC and WAV itself (mp4.m), loads through WebKit's session (file.m) and shows and plays with the
+// local files only. This one reads MP4, MP3, AAC and WAV itself (mp4.m) and streams (hls.m), loads through WebKit's session (file.m) and shows and plays with the
 // renderers and the clock that MediaSource uses too (renderers.m).
-#import "file.h"
-#import "mp4.h"
+#import "hls.h"
 #import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -27,18 +26,18 @@ static uint32_t little(const uint8_t *p) { return (uint32_t)p[3] << 24 | p[2] <<
 MISSING("resource loader")
 @end
 
-enum { UNKNOWN, MP4, MP3, ADTS, WAV };
-@interface SOWAsset : NSObject { @public SOWFile *file; SOWResourceLoader *loader; SOWMovie *movie; int kind; uint64_t scan, soundFrom; int state; NSError *error; NSMutableArray *waiting; SOWPending *due; size_t room; double rateOfBytes; BOOL whole, measured; void (^first)(void); struct point { double time; uint64_t at; } *points; int marks; } @end  // scan: how far the file was read for samples; whole: no more will come
+enum { UNKNOWN, MP4, MP3, ADTS, WAV, HLS };
+@interface SOWAsset : NSObject { @public SOWFile *file; SOWResourceLoader *loader; SOWMovie *movie; SOWStream *stream; int kind; uint64_t scan, soundFrom; int state; NSError *error; NSMutableArray *waiting; SOWPending *due; size_t room; double rateOfBytes; BOOL whole, measured; void (^first)(void); struct point { double time; uint64_t at; } *points; int marks; } @end  // scan: how far the file was read for samples; whole: no more will come
 @implementation SOWAsset
 - (id)initWithURL:(NSURL *)u options:(NSDictionary *)o { if ((self = [super init])) { file = [[SOWFile alloc] initWithURL:u]; loader = [SOWResourceLoader new]; loader->file = [file retain]; waiting = [NSMutableArray new]; } return self; }
-- (void)dealloc { SOWFile *f = file; dispatch_async(f->work, ^{ [f close]; [f release]; }); [loader release]; [movie release]; [error release]; [waiting release]; [first release]; free(due); free(points); [super dealloc]; }
+- (void)dealloc { SOWFile *f = file; SOWStream *s = stream; dispatch_async(f->work, ^{ [f close]; [s release]; [f release]; }); [loader release]; [movie release]; [error release]; [waiting release]; [first release]; free(due); free(points); [super dealloc]; }
 - (id)resourceLoader { return loader; }
 - (NSURL *)URL { return file->url; }
 - (NSURL *)resolvedURL { return file->final ?: file->url; }
 - (NSArray *)tracks { return state == 1 ? movie->tracks : @[]; }
 - (NSArray *)tracksWithMediaType:(NSString *)t { NSMutableArray *a = [NSMutableArray array]; for (SOWMovieTrack *x in self.tracks) if ([[x mediaType] isEqual:t]) [a addObject:x]; return a; }
 - (NSArray *)tracksWithMediaCharacteristic:(NSString *)c { NSMutableArray *a = [NSMutableArray array]; for (SOWMovieTrack *x in self.tracks) if ([x hasMediaCharacteristic:c]) [a addObject:x]; return a; }
-- (CMTime)duration { return movie ? [(AVAsset *)movie duration] : kCMTimeIndefinite; }
+- (CMTime)duration { return movie && !(stream && stream->live) ? [(AVAsset *)movie duration] : kCMTimeIndefinite; }
 - (CGSize)naturalSize { for (SOWMovieTrack *t in self.tracks) if (t->video) return t->size; return CGSizeZero; }
 - (CGAffineTransform)preferredTransform { return CGAffineTransformIdentity; }
 - (float)preferredVolume { return 1; } - (float)preferredRate { return 1; }
@@ -117,9 +116,11 @@ static int frame(const uint8_t *p, int kind, int *rate, int *channels, int *samp
     while (i + 10 <= n) { int rate, channels, samples, head, l = frame(p + i, kind, &rate, &channels, &samples, &head); if (!l || rate != t->scale) { i++; continue; } if (i + l > n) break; [self add:(SOWSample){ scan + i + head, l - head, samples, t->next, 0, YES } to:t]; t->next += samples; i += l; some = YES; }
     if (i + 10 > n && !some) i = MAX(n - 9, 1); scan += i; if (!some && scan + n >= file->size) whole = YES; return i > 0 && !whole;
 }
-- (void)more:(double)until { if (state != 1) return; for (int i = 0; i < 64 && !whole; i++) { double have = INFINITY; for (SOWMovieTrack *t in movie->tracks) have = MIN(have, t->count ? (double)(t->samples[t->count - 1].decode - t->start) / t->scale : -1); if (have > until || !(kind == MP4 ? [self step] : [self stepSound])) return; } }
+- (NSData *)read:(uint64_t)at length:(size_t)n { return stream ? [stream read:at length:n] : [file read:at length:n]; }
+- (void)more:(double)until { if (state != 1 || stream) return; for (int i = 0; i < 64 && !whole; i++) { double have = INFINITY; for (SOWMovieTrack *t in movie->tracks) have = MIN(have, t->count ? (double)(t->samples[t->count - 1].decode - t->start) / t->scale : -1); if (have > until || !(kind == MP4 ? [self step] : [self stepSound])) return; } }
 // For sound without an index: start reading again near a time, judging by the usual number of bytes per second.
 - (void)jump:(double)to {
+    if (stream) { [stream jump:to]; return; }
     if (kind == MP4 && marks) {  // a film in fragments: read on from the part with that time, unless we are about there
         double end = INFINITY, from = 0; for (SOWMovieTrack *t in movie->tracks) if (t->count) end = MIN(end, (double)(t->samples[t->count - 1].decode - t->start) / t->scale), from = MAX(from, (double)(t->samples[0].decode - t->start) / t->scale); if (to >= from - 0.2 && to < end + 5) return;
         int i = 0; while (i + 1 < marks && points[i + 1].time <= to) i++; for (SOWMovieTrack *t in movie->tracks) t->count = 0, t->next = (int64_t)(points[i].time * t->scale) + t->start; scan = points[i].at; whole = NO; return;
@@ -130,9 +131,11 @@ static int frame(const uint8_t *p, int kind, int *rate, int *channels, int *samp
 
 - (void)probe {
     if (state) return; if (file->failure) { [self settle:2 error:file->failure]; return; }
+    if (stream) { if (stream->why) [self refuse:stream->why]; else if (stream->ready) { movie = [stream->movie retain]; [self settle:1 error:nil]; } return; }
     if (!kind) {
         size_t n = MIN(8192, file->size - scan); if (scan >= file->size) { [self refuse:@"it is empty"]; return; } if (![file has:scan length:n]) { [file want:scan]; return; } NSData *d = [file read:scan length:n]; const uint8_t *p = d.bytes;
         if (n < 12) { [self refuse:@"it is too short"]; return; }
+        if (!memcmp(p, "#EXTM3U", 7) || !memcmp(p, "\xef\xbb\xbf#EXTM3U", 10)) { if (file->size > 32 << 20 ? file->size != UINT64_MAX : ![file has:0 length:file->size]) { if (file->size != UINT64_MAX && file->size > 32 << 20) [self refuse:@"its playlist is too long"]; else [file want:0]; return; } kind = HLS; stream = [[SOWStream alloc] initWithFile:file text:[file read:0 length:file->size]]; [self probe]; return; }
         if (!memcmp(p, "ID3", 3)) { scan += 10 + ((p[6] & 127) << 21 | (p[7] & 127) << 14 | (p[8] & 127) << 7 | (p[9] & 127)); [self probe]; return; }
         uint32_t type = big(p + 4); int rate, channels, samples, head, l = 0; size_t i = 0;
         if (type == 'ftyp' || type == 'moov' || type == 'mdat' || type == 'free' || type == 'skip' || type == 'wide' || type == 'styp') kind = MP4;
@@ -170,10 +173,10 @@ ALSO(@"AVURLAsset") MISSING("asset")
 @class SOWPlayer, SOWItem;
 @interface SOWPlayerLayer : CALayer { SOWPlayer *player; CALayer *picture; NSString *gravity; BOOL ready; CGAffineTransform turn; CGSize shape; } - (void)sowTake:(SOWItem *)i; @end
 @interface SOWItemTrack : NSObject { @public SOWMovieTrack *track; SOWItem *item; BOOL enabled; } @end
-struct feed { SOWMovieTrack *t; id renderer; size_t next; double fed; };
+struct feed { SOWMovieTrack *t; id renderer; size_t next; double fed; int format; };
 
 @interface SOWItem : NSObject { @public
-    SOWAsset *asset; SOWPlayer *player; struct feed feeds[2]; int count; dispatch_source_t timer; id clock; double wanted, target; BOOL running, seeking, ended; void (^sought)(BOOL); NSString *pitch; int beats; NSMutableArray *outputs; CALayer *surface; dispatch_queue_t work; CGSize shape; }
+    SOWAsset *asset; SOWPlayer *player; struct feed feeds[2]; int count; dispatch_source_t timer; id clock; double wanted, target, hidden; BOOL running, seeking, ended; void (^sought)(BOOL); NSString *pitch; int beats; NSMutableArray *outputs; CALayer *surface; dispatch_queue_t work; CGSize shape; }
 @property (nonatomic) long status; @property (nonatomic, retain) NSError *error; @property (nonatomic, retain) NSArray *tracks, *loadedTimeRanges, *seekableTimeRanges; @property (nonatomic) CGSize presentationSize; @property (nonatomic) CMTime duration;
 @property (nonatomic, getter=isPlaybackLikelyToKeepUp) BOOL playbackLikelyToKeepUp; @property (nonatomic, getter=isPlaybackBufferFull) BOOL playbackBufferFull; @property (nonatomic, getter=isPlaybackBufferEmpty) BOOL playbackBufferEmpty; @property (nonatomic) BOOL hasEnabledAudio, hasEnabledVideo, canPlayFastForward, canPlayFastReverse;
 @end
@@ -217,7 +220,7 @@ ALSO(@"AVPlayerItemTrack") MISSING("item track")
 - (NSArray *)outputs { return outputs; }
 - (void)addMediaDataCollector:(id)c {} - (void)removeMediaDataCollector:(id)c {}
 - (void)selectMediaOption:(id)o inMediaSelectionGroup:(id)g {} - (id)selectedMediaOptionInMediaSelectionGroup:(id)g { return nil; } - (id)currentDate { return nil; } - (id)accessLog { return nil; }
-- (double)seekableTimeRangesLastModifiedTime { return 0; } - (double)liveUpdateInterval { return 0; }
+- (double)seekableTimeRangesLastModifiedTime { return 0; } - (double)liveUpdateInterval { return asset->stream && asset->stream->live ? asset->stream->target : 0; }
 - (CVPixelBufferRef)sowShown { for (int i = 0; i < count; i++) if (feeds[i].t->video) return (CVPixelBufferRef)[(id)[feeds[i].renderer copyDisplayedPixelBuffer] autorelease]; return NULL; }
 
 // The player has us now: read the film's description, then feed the renderers ten times a second and whenever something was loaded.
@@ -234,7 +237,7 @@ ALSO(@"AVPlayerItemTrack") MISSING("item track")
         id r = t->video ? [NSClassFromString(@"AVSampleBufferVideoRenderer") new] : [AVSampleBufferAudioRenderer new]; feeds[count++] = (struct feed){ t, r, 0, NAN }; if (!t->video && pitch) [r setAudioTimePitchAlgorithm:pitch];
         if (t->video) { size = ((CGSize (*)(CMFormatDescriptionRef, Boolean, Boolean))SOWMediaSymbol("CMVideoFormatDescriptionGetPresentationDimensions"))(t->format, true, true); CGRect turned = CGRectApplyAffineTransform((CGRect){ CGPointZero, size }, t->turn); size = turned.size; }
     }
-    double length = asset->movie->length; NSArray *seekable = isfinite(length) ? @[ [NSValue valueWithCMTimeRange:CMTimeRangeMake(kCMTimeZero, CMTimeMakeWithSeconds(length, 90000))] ] : @[]; for (int i = 0; i < count; i++) [clock addRenderer:feeds[i].renderer];
+    double length = asset->movie->length; NSArray *seekable = [self seekable]; if (asset->stream && asset->stream->start > 0) [clock setRate:0 time:CMTimeMakeWithSeconds(asset->stream->start, 1000000)]; for (int i = 0; i < count; i++) [clock addRenderer:feeds[i].renderer];
     timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, work); __block SOWItem *me = self; dispatch_source_set_event_handler(timer, ^{ @autoreleasepool { [me feed]; } }); dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 10, NSEC_PER_MSEC * 5); 
     onMain(^{
         // WebKit passes a size on to the page only once it has taken in the film's description: in this very turn if it made us for a known film, or soon after.
@@ -251,15 +254,21 @@ ALSO(@"AVPlayerItemTrack") MISSING("item track")
         if (sought) { void (^s)(BOOL) = sought; sought = nil; onMain(^{ s(NO); [s release]; }); } [c release]; onMain(^{ [self release]; });
     } });
 }
+- (NSArray *)seekable {  // of a live stream what its list offers, but for the last parts, as others leave them out too
+    double from = 0, to = asset->movie->length; if (asset->stream && asset->stream->live) from = asset->stream->from, to = MAX(from, asset->stream->edge - 3 * asset->stream->target);
+    return isfinite(to) ? @[ [NSValue valueWithCMTimeRange:CMTimeRangeFromTimeToTime(CMTimeMakeWithSeconds(from, 90000), CMTimeMakeWithSeconds(to, 90000))] ] : @[];
+}
 static double shownAt(SOWMovieTrack *t, size_t i) { return (double)(t->samples[i].decode + t->samples[i].shift - t->start) / t->scale; }
 - (void)feed {
     if (!clock || !count) return; double now = self.now, length = asset->movie->length, least = INFINITY; if (seeking) now = target; if (asset->file->failure) { NSError *e = asset->file->failure; onMain(^{ if (self.status != 2) { self.error = e; self.status = 2; } }); }
-    [asset more:now + 8]; uint64_t from = UINT64_MAX; BOOL all = YES;
+    [asset more:now + 8]; uint64_t from = UINT64_MAX; BOOL all = YES; SOWStream *stream = asset->stream;
+    if (stream) { size_t gone[2]; [stream keep:now]; [stream cut:gone]; for (int i = 0; i < count; i++) feeds[i].next -= MIN(feeds[i].next, gone[i]); asset->whole = stream->whole; length = asset->movie->length; }
     for (int i = 0; i < count; i++) {
         struct feed *f = &feeds[i]; SOWMovieTrack *t = f->t; BOOL stuck = NO;
         while (f->next < t->count && [f->renderer isReadyForMoreMediaData]) {
-            SOWSample *s = &t->samples[f->next]; NSData *d = [asset->file read:s->at length:s->size]; if (!d) { if (s->at + s->size > asset->file->size) { f->next = t->count; break; } [asset->file want:s->at]; stuck = YES; break; }
-            CMSampleBufferRef b = SOWNewSample(t, s, d.bytes); if (b) { [f->renderer enqueueSampleBuffer:b]; CFRelease(b); } double at = shownAt(t, f->next) + (double)s->duration / t->scale; if (!(f->fed > at)) f->fed = at; f->next++;
+            SOWSample *s = &t->samples[f->next]; NSData *d = [asset read:s->at length:s->size]; if (!d && stream) { f->next++; continue; } if (!d) { if (s->at + s->size > asset->file->size) { f->next = t->count; break; } [asset->file want:s->at]; stuck = YES; break; }
+            CMSampleBufferRef b = SOWNewSample(t, s, d.bytes); double at = shownAt(t, f->next) + (double)s->duration / t->scale; if (b && t->video && at < hidden) { CFArrayRef a = CMSampleBufferGetSampleAttachmentsArray(b, true); if (a && CFArrayGetCount(a)) CFDictionarySetValue((void *)CFArrayGetValueAtIndex(a, 0), CFSTR("DoNotDisplay"), kCFBooleanTrue); }  // between the key frame and the place of a seek: decoded only
+            if (b) { [f->renderer enqueueSampleBuffer:b]; CFRelease(b); } if (!(f->fed > at)) f->fed = at; f->next++; if (s->format != f->format) { f->format = s->format; if (t->video) [self grow:t to:s->format in:at - now]; }
         }
         BOOL done = asset->whole && f->next >= t->count; if (!done) { all = NO; least = MIN(least, isnan(f->fed) ? -1 : f->fed); } if (f->next < t->count) from = MIN(from, t->samples[f->next].at); (void)stuck;
     }
@@ -267,20 +276,27 @@ static double shownAt(SOWMovieTrack *t, size_t i) { return (double)(t->samples[i
         double end = 0; for (SOWMovieTrack *t in asset->movie->tracks) if (t->count) end = MAX(end, (double)(t->next - t->start) / t->scale); if (end > 0) { asset->movie->length = length = end; onMain(^{ self.duration = [asset duration]; self.seekableTimeRanges = @[ [NSValue valueWithCMTimeRange:CMTimeRangeMake(kCMTimeZero, duration)] ]; }); }
     }
     // Keep 8 MB ahead of what is needed next, and stop loading at 24 MB, so that a long film is not loaded whole.
-    if (from != UINT64_MAX) { asset->file->limit = from + (24 << 20); if ([asset->file loadedFrom:from] < from + (8 << 20)) [asset->file want:from]; } else if (!asset->whole) asset->file->limit = UINT64_MAX;
-    BOOL enough = all || least > now + 0.4 || (least > now + 0.05 && asset->file->size != UINT64_MAX && [self full]), dry = !all && least < now + 0.03;
+    if (stream); else if (from != UINT64_MAX) { asset->file->limit = from + (24 << 20); if ([asset->file loadedFrom:from] < from + (8 << 20)) [asset->file want:from]; } else if (!asset->whole) asset->file->limit = UINT64_MAX;
+    BOOL enough = all || least > now + (stream ? 1.5 : 0.4) || (least > now + 0.05 && (stream ? seconds(CMTimeRangeGetEnd([stream loaded])) > now + 2 : asset->file->size != UINT64_MAX) && [self full]), dry = !all && least < now + 0.03;
     if (seeking && (enough || least > now)) { seeking = NO; target = NAN; ended = NO; if (sought) { void (^s)(BOOL) = sought; sought = nil; onMain(^{ s(YES); [s release]; }); } }
+    if (seeking && [self busy]) dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_MSEC), NSEC_PER_SEC / 10, NSEC_PER_MSEC);  // on the way there as fast as can be
     if (!seeking && wanted > 0 && !ended && !running && enough) { running = YES; [clock setRate:wanted]; [self tell:2]; }
     else if (running && dry) { running = NO; [clock setRate:0]; [self tell:1]; LOG("film: waits for data at %g", now); }
     if (running && isfinite(length) && now >= length - 0.002) { running = NO; ended = YES; wanted = 0; [clock setRate:0 time:CMTimeMakeWithSeconds(length, 1000000)]; onMain(^{ [player sowEnded]; [[NSNotificationCenter defaultCenter] postNotificationName:AVPlayerItemDidPlayToEndTimeNotification object:self]; }); }
     if (running && length - now < 0.15 * wanted) dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(length - now, 0.002) / wanted * 1e9)), NSEC_PER_SEC / 10, NSEC_PER_MSEC);
     if (playbackLikelyToKeepUp != enough || playbackBufferEmpty != dry) onMain(^{ if (playbackBufferEmpty != dry) self.playbackBufferEmpty = dry; if (playbackLikelyToKeepUp != enough) self.playbackLikelyToKeepUp = enough; });
-    if (!(beats++ % 5)) [self ranges];
+    if (stream && stream->live && dry && now < stream->from - 1 && !seeking) { LOG("film: %g left the live window", now); [self seekToTime:CMTimeMakeWithSeconds(MAX(stream->from, stream->edge - 3 * stream->target), 90000)]; }  // after a long pause
+    if (!(beats++ % 5)) { [self ranges]; if (stream) { NSArray *s = [self seekable]; CMTime d = [asset duration]; onMain(^{ if (![s isEqual:seekableTimeRanges]) self.seekableTimeRanges = s; if (CMTimeCompare(d, duration)) self.duration = d; }); } }
 }
+- (void)grow:(SOWMovieTrack *)t to:(int)format in:(double)wait {  // the quality changes with the next pictures
+    if (format >= t->formats.count) return; CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions((CMFormatDescriptionRef)t->formats[format]); CGSize s = CGSizeMake(d.width, d.height); dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(wait, 0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (clock && !CGSizeEqualToSize(presentationSize, s)) self.presentationSize = s; });
+}
+- (BOOL)busy { for (int i = 0; i < count; i++) if (feeds[i].t->video && feeds[i].next < feeds[i].t->count) return YES; return NO; }
 - (BOOL)full { for (int i = 0; i < count; i++) if (feeds[i].next < feeds[i].t->count && [feeds[i].renderer isReadyForMoreMediaData]) return NO; return YES; }
 - (void)tell:(long)s { onMain(^{ if (player && player.timeControlStatus != s && player->asked > 0) player.timeControlStatus = s; }); }
 - (void)ranges {  // which times are loaded, by the picture, or the sound if there is none
     SOWMovieTrack *t = feeds[0].t; for (int i = 1; i < count; i++) if (feeds[i].t->video) t = feeds[i].t; NSMutableArray *a = [NSMutableArray array]; double from = NAN, to = 0, length = asset->movie->length; uint64_t a0 = 0, b0 = 0;
+    if (asset->stream) { CMTimeRange r = [asset->stream loaded]; if (seconds(r.duration) > 0) [a addObject:[NSValue valueWithCMTimeRange:r]]; } else
     if (asset->kind == MP3 || asset->kind == ADTS) { for (int i = 0; i < asset->file->count; i++) { double x = MAX(0, ((double)asset->file->spans[i].from - asset->soundFrom) / asset->rateOfBytes), y = MIN(length, ((double)asset->file->spans[i].to - asset->soundFrom) / asset->rateOfBytes); if (y > x) [a addObject:[NSValue valueWithCMTimeRange:CMTimeRangeFromTimeToTime(CMTimeMakeWithSeconds(x, 90000), CMTimeMakeWithSeconds(y, 90000))]]; } }
     else for (size_t i = 0; i <= t->count; i++) {
         BOOL here = NO; if (i < t->count) { SOWSample *s = &t->samples[i]; if (s->at < a0 || s->at >= b0) { a0 = s->at; b0 = [asset->file loadedFrom:s->at]; } here = s->at + s->size <= b0; if (here) { double x = (double)(s->decode - t->start) / t->scale; if (isnan(from)) from = i ? x : 0; to = i + 1 == t->count && isfinite(length) && asset->whole ? length : x + (double)s->duration / t->scale; } }
@@ -294,7 +310,7 @@ static double shownAt(SOWMovieTrack *t, size_t i) { return (double)(t->samples[i
 - (void)seekToTime:(CMTime)t toleranceBefore:(CMTime)b toleranceAfter:(CMTime)a completionHandler:(void (^)(BOOL))done {
     double to = MAX(0, seconds(t)); if (isnan(to)) to = 0; done = [done copy]; target = to; dispatch_async(work, ^{ @autoreleasepool {
         if (sought) { void (^s)(BOOL) = sought; sought = nil; onMain(^{ s(NO); [s release]; }); } if (!clock || !count) { target = NAN; onMain(^{ if (done) done(NO), [done release]; }); return; }
-        double length = asset->movie->length, x = isfinite(length) ? MIN(to, length) : to; sought = done; seeking = YES; ended = running = NO; target = x; [clock setRate:0 time:CMTimeMakeWithSeconds(x, 1000000)]; [asset jump:x]; [asset more:x];
+        double length = asset->movie->length, x = isfinite(length) ? MIN(to, length) : to; sought = done; seeking = YES; ended = running = NO; target = x; hidden = isfinite(length) ? MIN(x, length - 0.5) : x; [clock setRate:0 time:CMTimeMakeWithSeconds(x, 1000000)]; [asset jump:x]; [asset more:x];
         double start = x; for (int k = 0; k < 2; k++) for (int i = 0; i < count; i++) {  // the picture first: it must begin at a key frame
             struct feed *f = &feeds[i]; SOWMovieTrack *m = f->t; if (m->video != !k) continue; [f->renderer flush]; f->fed = NAN; size_t lo = 0, hi = m->count; int64_t want = (int64_t)(start * m->scale) + m->start;
             while (lo < hi) { size_t mid = (lo + hi) / 2; if (m->samples[mid].decode <= want) lo = mid + 1; else hi = mid; } if (lo) lo--; while (lo && !m->samples[lo].key) lo--; f->next = lo;
@@ -311,7 +327,7 @@ ALSO(@"AVPlayerItem") MISSING("item")
 - (id)init { if ((self = [super init])) { clock = [AVSampleBufferRenderSynchronizer new]; loud = 1; status = 1; automaticallyWaitsToMinimizeStalling = YES; } return self; }
 - (id)initWithPlayerItem:(id)i { if ((self = [self init])) [self replaceCurrentItemWithPlayerItem:i]; return self; }
 - (id)initWithURL:(NSURL *)u { return [self initWithPlayerItem:[[[SOWItem alloc] initWithURL:u] autorelease]]; }
-- (void)dealloc { [item sowStop]; [item release]; [clock setRate:0]; [clock release]; [error release]; [audioOutputDeviceUniqueID release]; [super dealloc]; }
+- (void)dealloc { [item sowStop]; [item release]; item = nil; [clock setRate:0]; [clock release]; clock = nil; [error release]; [audioOutputDeviceUniqueID release]; [super dealloc]; }
 - (void)replaceCurrentItemWithPlayerItem:(SOWItem *)i { if (i == item) return; [self willChangeValueForKey:@"currentItem"]; [item sowStop]; [item autorelease]; item = [i retain]; [clock setRate:0 time:kCMTimeZero]; [i sowStart:self]; if (asked) [i sowRate:asked]; [self didChangeValueForKey:@"currentItem"]; }
 - (id)currentItem { return item; }
 - (CMTime)currentTime { return item ? [item currentTime] : kCMTimeZero; }
@@ -385,7 +401,7 @@ ALSO(@"AVPlayerItemVideoOutput") MISSING("video output")
 
 static BOOL canPlay(id me, SEL s, NSString *t) { return SOWCanPlay(t, NO); }
 static BOOL canPlayWith(id me, SEL s, NSString *t, id o) { return SOWCanPlay(t, NO); }
-static NSArray *types(id me, SEL s) { return @[ @"video/mp4", @"audio/mp4", @"video/x-m4v", @"audio/x-m4a", @"video/quicktime", @"audio/mpeg", @"audio/mp3", @"audio/x-mp3", @"audio/x-mpeg", @"audio/wav", @"audio/x-wav", @"audio/wave", @"audio/vnd.wave", @"audio/aac", @"audio/aacp" ]; }
+static NSArray *types(id me, SEL s) { return @[ @"video/mp4", @"audio/mp4", @"video/x-m4v", @"audio/x-m4a", @"video/quicktime", @"audio/mpeg", @"audio/mp3", @"audio/x-mp3", @"audio/x-mpeg", @"audio/wav", @"audio/x-wav", @"audio/wave", @"audio/vnd.wave", @"audio/aac", @"audio/aacp", @"application/vnd.apple.mpegurl", @"application/x-mpegurl", @"audio/mpegurl", @"audio/x-mpegurl" ]; }
 __attribute__((constructor)) static void start(void) {
     NSDictionary *each = @{ @"AVURLAsset": [SOWAsset class], @"AVPlayerItem": [SOWItem class], @"AVPlayer": [SOWPlayer class], @"AVPlayerLayer": [SOWPlayerLayer class], @"AVPlayerItemVideoOutput": [SOWVideoOutput class] };
     for (NSString *n in each) { Class c = NSClassFromString(n), ours = each[n]; if (!c) continue; IMP make = imp_implementationWithBlock(^id(Class me) { return [ours alloc]; }); class_replaceMethod(object_getClass(c), @selector(alloc), make, "@@:"); class_replaceMethod(object_getClass(c), @selector(allocWithZone:), make, "@@:^v"); }

@@ -9,5 +9,6 @@
 - (uint64_t)loadedFrom:(uint64_t)at;  // the end of the loaded piece that contains it, or itself
 - (void)want:(uint64_t)at;  // sees to it that this byte and those after it come
 - (NSData *)read:(uint64_t)at length:(size_t)n;  // nil unless all of it is here
+- (void)get:(NSURL *)u from:(uint64_t)a length:(uint64_t)n done:(void (^)(NSData *, NSURL *, double))done;  // another file, whole or a part (length 0: whole), with the seconds it took; nil if that failed
 - (void)close;
 @end

@@ -3,7 +3,7 @@
 # Linux system's own libraries behind small wrappers; Windows has none, so they are built here as Mac libraries and take the
 # wrappers' places in usr/lib/native. Run inside WSL once, after get-root.sh:
 #   wsl -d safari-on-windows -u root -- bash native/scripts/build-libs.sh
-# Sources (licences): FreeType (FTL or GPLv2), fontconfig, libpng, libtiff, giflib (all MIT-like), libjpeg-turbo (IJG, BSD).
+# Sources (licences): FreeType (FTL or GPLv2), fontconfig, libpng, libtiff, giflib, Brotli (all MIT-like), libjpeg-turbo (IJG, BSD).
 set -e; PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin       # without the Windows folders, which CMake would search
 HERE=$(cd "$(dirname "$0")/.." && pwd); W=${WORK:-/root/native-window}; OUT=$HERE/build/libs; mkdir -p "$W/src" "$W/lib" "$OUT"
 R=${DARLING_ROOT:-/opt/darling/libexec/darling}; SRC=${DARLING_SRC:-/root/src/darling}
@@ -15,6 +15,7 @@ cd "$W/src"
 get() { [ -d "$1" ] || { curl -sSfL --max-time 50 "$2" -o "$1.tar" && tar xf "$1.tar"; rm -f "$1.tar"; }; }
 get freetype-2.14.1 https://download.savannah.gnu.org/releases/freetype/freetype-2.14.1.tar.xz &
 get fontconfig-2.16.0 https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.16.0.tar.xz &
+get brotli-1.1.0 https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz &       # WOFF2, the usual form of web fonts
 get libpng-1.6.50 https://download.sourceforge.net/libpng/libpng-1.6.50.tar.xz &
 get libjpeg-turbo-2.1.5.1 https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/2.1.5.1/libjpeg-turbo-2.1.5.1.tar.gz &
 get tiff-4.7.0 https://download.osgeo.org/libtiff/tiff-4.7.0.tar.xz &
@@ -55,8 +56,9 @@ jpeg() { cm jpeg libjpeg-turbo-2.1.5.1 jpeg-static -DENABLE_SHARED=OFF -DWITH_SI
 gif() { cd giflib-5.2.2; clang $FLAGS -dynamiclib $LINK -install_name /usr/lib/native/libgif.dylib dgif_lib.c egif_lib.c gifalloc.c gif_err.c gif_hash.c openbsd-reallocarray.c "$SYSTEM" -o "$OUT/libgif.dylib" && echo "built libgif.dylib"; }
 tiff() { cm tiff tiff-4.7.0 tiff -Dtiff-opengl=OFF -Dtiff-tools=OFF -Dtiff-tests=OFF -Dtiff-docs=OFF -Dtiff-contrib=OFF -Dcxx=OFF -Djpeg=OFF -Dold-jpeg=OFF -Djbig=OFF -Dlerc=OFF -Dlzma=OFF -Dzstd=OFF -Dwebp=OFF -Dlibdeflate=OFF $Z && dylib tiff "$W/tiff/libtiff/libtiff.a"; }
 freetype() {
-  cm freetype freetype-2.14.1 freetype -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON -DFT_DISABLE_BZIP2=ON -DFT_REQUIRE_PNG=ON -DFT_REQUIRE_ZLIB=ON $Z \
-    -DPNG_PNG_INCLUDE_DIR="$W/src/libpng-1.6.50" -DPNG_LIBRARY="$W/png/libpng16.a" -DCMAKE_C_FLAGS="$FLAGS -I$W/png -I$W/src/libpng-1.6.50" && dylib FreeType "$W/freetype/libfreetype.a" "$OUT/libpng.dylib"
+  cm brotli brotli-1.1.0 brotlidec -DBROTLI_DISABLE_TESTS=ON -DBROTLI_BUNDLED_MODE=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5 || return 1
+  cm freetype freetype-2.14.1 freetype -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=OFF -DFT_REQUIRE_BROTLI=ON -DBROTLIDEC_INCLUDE_DIRS="$W/src/brotli-1.1.0/c/include" -DBROTLIDEC_LIBRARIES="$W/brotli/libbrotlidec.a" -DFT_DISABLE_BZIP2=ON -DFT_REQUIRE_PNG=ON -DFT_REQUIRE_ZLIB=ON $Z \
+    -DPNG_PNG_INCLUDE_DIR="$W/src/libpng-1.6.50" -DPNG_LIBRARY="$W/png/libpng16.a" -DCMAKE_C_FLAGS="$FLAGS -I$W/png -I$W/src/libpng-1.6.50" && dylib FreeType "$W/freetype/libfreetype.a" "$W/brotli/libbrotlidec.a" "$W/brotli/libbrotlicommon.a" "$OUT/libpng.dylib"
 }
 fontconfig() { # its own build needs gperf and tools made for the target; the few generated files are made here
   cd fontconfig-2.16.0; local g=$W/fontconfig; mkdir -p $g

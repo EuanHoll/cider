@@ -49,6 +49,14 @@ static void write_jump(u8 *p, u8 *stub) {   // mov eax, stub; jmp rax (7 bytes, 
     u32 a = (u32)(u64)stub; p[0] = 0xb8; memcpy(p + 1, &a, 4); p[5] = 0xff; p[6] = 0xe0;
 }
 
+// Whether patch_code() would find system calls there.
+bool patch_calls(const u8 *p, size_t n) {
+    if (n >= (4u << 20)) return false;
+    for (const u8 *q = p, *end = p + n; (q = (const u8 *)memchr(q, 0x0f, end - q)); q++)
+        if (end - q >= 2 && q[1] == 0x05 && ((q - p >= 5 && q[-5] == 0xb8 && q[-1] == 0) || (q - p >= 3 && !memcmp(q - 3, "\x49\x89\xca", 3)))) return true;
+    return false;
+}
+
 PatchCount patch_code(u8 *p, size_t n, bool any_syscall, bool short_gs) {
     PatchCount c;
     u8 *end = p + n;

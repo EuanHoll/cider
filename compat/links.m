@@ -1,42 +1,33 @@
-// Links that Safari gives to the system: web pages (Safari is the browser here), help, and other apps, which are not there.
+// mailto: and tel: links. Safari first asks for the program that opens them and gives up without one; Windows has it, so name one here
+// and hand the address to -[NSWorkspace openURL:], which passes it on (native/appkit/AppKit.m).
 #import "sow.h"
-#define INTERPOSE(new, old) __attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } i_##old = { (void *)new, (void *)old }
-@interface NSObject (Links) - (id)goToURLFromExternalApplication:(NSURL *)u forcingHTMLMIMEType:(BOOL)html openInNewPrivateWindowIfNecessary:(BOOL)priv bundleIdentifierOfApplicationThatInitiatedNavigation:(NSString *)app; @end
+#import <objc/runtime.h>
+#import <CoreServices/CoreServices.h>
 
-// Yes if Safari shows the page itself.
-static BOOL here(NSURL *u) {
-    if (![@[@"http", @"https"] containsObject:u.scheme.lowercaseString ?: @""] || !objc_getClass("BrowserDocumentController")) return NO;
-    dispatch_async(dispatch_get_main_queue(), ^{ [[NSDocumentController sharedDocumentController] goToURLFromExternalApplication:u forcingHTMLMIMEType:NO openInNewPrivateWindowIfNecessary:NO bundleIdentifierOfApplicationThatInitiatedNavigation:nil]; });
-    return YES;
-}
-static void explain(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NSWindow *w = [NSApp keyWindow]; if (!w || w.attachedSheet || w.sheetParent) return;
-        NSAlert *a = [[NSAlert new] autorelease]; a.messageText = @"This opens in another app, which isn’t available on this computer."; [a addButtonWithTitle:@"OK"];
-        [a beginSheetModalForWindow:w completionHandler:^(NSModalResponse r) {}];
-    });
-}
-static OSStatus result(NSURL *u, OSStatus e) { if (e && u && !u.isFileURL && objc_getClass("BrowserDocumentController")) explain(); return e; }
-static OSStatus openURL(CFURLRef u, CFURLRef *app) { return here((id)u) ? noErr : result((id)u, LSOpenCFURLRef(u, app)); }
-static OSStatus openSpec(const LSLaunchURLSpec *spec, CFURLRef *app) {
-    NSURL *u = spec && !spec->appURL ? [(NSArray *)spec->itemURLs firstObject] : nil; return here(u) ? noErr : result(u, LSOpenFromURLSpec(spec, app));
-}
-static OSStatus openURLs(CFArrayRef us, LSRolesMask role, const AEKeyDesc *ae, const LSApplicationParameters *app, ProcessSerialNumber *psn, CFIndex n) {
-    return result([(NSArray *)us firstObject], LSOpenURLsWithRole(us, role, ae, app, psn, n));
-}
-INTERPOSE(openURL, LSOpenCFURLRef);
-INTERPOSE(openSpec, LSOpenFromURLSpec);
-INTERPOSE(openURLs, LSOpenURLsWithRole);
+static BOOL outside(NSURL *u) { NSString *s = [[u scheme] lowercaseString]; return [s isEqual:@"mailto"] || [s isEqual:@"tel"]; }
+CFURLRef SOWProgramForLink(CFURLRef u) { return u && outside((NSURL *)u) ? CFURLCreateWithFileSystemPath(NULL, CFSTR("/System/Applications/Mail.app"), kCFURLPOSIXPathStyle, true) : NULL; }
+static BOOL give(NSURL *u) { if (!outside(u)) return NO; dispatch_async(dispatch_get_main_queue(), ^{ [[NSWorkspace sharedWorkspace] openURL:u]; }); return YES; }
 
-// Safari's help book has the same topics as Apple's guide on the web.
-static void help(id self, SEL s, NSString *anchor, NSString *book) {
-    here([NSURL URLWithString:[NSString stringWithFormat:@"https://support.apple.com/guide/safari/%@/mac", [anchor stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet] ?: @"welcome"]]);
-}
-// Safari crashes when it doesn't find the System Settings.
-static BOOL systemSettings(id self, SEL s, NSString *extension, NSString *part) { explain(); return YES; }
-__attribute__((constructor)) static void install(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{  // Safari's own classes come later
-        Method m = class_getClassMethod(objc_getClass("SystemPreferences"), sel_registerName("_openSettingsExtension:subsection:")); if (m) method_setImplementation(m, (IMP)systemSettings);
-    });
-    class_replaceMethod(objc_getClass("NSHelpManager"), sel_registerName("openHelpAnchor:inBook:"), (IMP)help, "v@:@@");
+static OSStatus forURL(CFURLRef u, LSRolesMask r, FSRef *f, CFURLRef *out) { CFURLRef a = SOWProgramForLink(u); if (!a) return LSGetApplicationForURL(u, r, f, out); if (out) *out = a; else CFRelease(a); return 0; }
+static CFArrayRef allFor(CFURLRef u, LSRolesMask r) { CFURLRef a = SOWProgramForLink(u); return a ? (CFArrayRef)[[NSArray alloc] initWithObjects:[(id)a autorelease], nil] : LSCopyApplicationURLsForURL(u, r); }
+static OSStatus openSpec(const LSLaunchURLSpec *s, CFURLRef *out) { if (s && s->itemURLs && CFArrayGetCount(s->itemURLs) == 1 && give([(NSArray *)s->itemURLs objectAtIndex:0])) { if (out) *out = NULL; return 0; } return LSOpenFromURLSpec(s, out); }
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } iLinks[] = { { forURL, LSGetApplicationForURL }, { allFor, LSCopyApplicationURLsForURL }, { openSpec, LSOpenFromURLSpec } };
+
+static id (*old_for)(id, SEL, NSURL *); static id programFor(id self, SEL s, NSURL *u) { CFURLRef a = SOWProgramForLink((CFURLRef)u); return a ? [(id)a autorelease] : old_for(self, s, u); }
+static void (*old_one)(id, SEL, NSURL *, id, void (^)(id, NSError *)); static void one(id self, SEL s, NSURL *u, id c, void (^done)(id, NSError *)) { if (!give(u)) return old_one(self, s, u, c, done); if (done) done(nil, nil); }
+static void (*old_many)(id, SEL, NSArray *, NSURL *, id, void (^)(id, NSError *)); static void many(id self, SEL s, NSArray *l, NSURL *a, id c, void (^done)(id, NSError *)) { if (l.count != 1 || !give(l[0])) return old_many(self, s, l, a, c, done); if (done) done(nil, nil); }
+static id (*old_syncOpen)(id, SEL, NSArray *, NSURL *, NSUInteger, id, NSError **); static id syncOpen(id self, SEL s, NSArray *l, NSURL *a, NSUInteger o, id c, NSError **e) { return l.count == 1 && give(l[0]) ? [NSRunningApplication currentApplication] : old_syncOpen(self, s, l, a, o, c, e); }
+// An alert has the program's picture unless it is given another.
+static id (*old_alert)(id, SEL); static id alert(id self, SEL s) { self = old_alert(self, s); NSImage *i = [NSApp applicationIconImage]; if (i) [self setIcon:i]; return self; }
+// A question under the toolbar (location, pop-ups, camera) greys its buttons out for half a second. Here the timer that ends this did not start
+// before the first click, which was lost.
+static void (*old_question)(id, SEL, id, id); static void question(id self, SEL s, id window, id done) { old_question(self, s, window, done); SEL t = sel_registerName("_restartEnableButtonsTimer"); if ([self respondsToSelector:t]) dispatch_async(dispatch_get_main_queue(), ^{ [self performSelector:t]; }); }
+__attribute__((constructor)) static void SOWInstallLinks(void) {
+    Class c = objc_getClass("MacWorkspace") ?: objc_getClass("NSWorkspace"); Method m;
+    #define H(c, s, f) do { m = class_getInstanceMethod(c, sel_registerName(s)); if (m) { old_##f = (void *)method_getImplementation(m); class_replaceMethod(c, sel_registerName(s), (IMP)f, method_getTypeEncoding(m)); } } while (0)
+    H(c, "openURL:configuration:completionHandler:", one); H(c, "openURLs:withApplicationAtURL:configuration:completionHandler:", many); H(c, "openURLs:withApplicationAtURL:options:configuration:error:", syncOpen);
+    #undef H
+    m = class_getInstanceMethod(c, sel_registerName("URLForApplicationToOpenURL:")); if (m) { old_for = (void *)method_getImplementation(m); class_replaceMethod(c, method_getName(m), (IMP)programFor, "@@:@"); }
+    dispatch_async(dispatch_get_main_queue(), ^{ Method q = class_getInstanceMethod(objc_getClass("Alert"), @selector(beginSheetModalForWindow:completionHandler:)); if (q) { old_question = (void *)method_getImplementation(q); class_replaceMethod(objc_getClass("Alert"), method_getName(q), (IMP)question, method_getTypeEncoding(q)); } });
+    c = objc_getClass("NSAlert"); m = class_getInstanceMethod(c, @selector(init)); if (m) { old_alert = (void *)method_getImplementation(m); class_replaceMethod(c, @selector(init), (IMP)alert, "@@:"); }
 }
