@@ -37,7 +37,35 @@ static NSSize labelSize(NSTextField *self, SEL s) {
     NSSize z = old_labelSize(self, s); CGFloat w = NSWidth(self.frame); if (self.editable || w <= 0 || w >= z.width || ![self.superview isKindOfClass:[NSStackView class]] || ![self _wrapsAtLayoutWidth]) return z;
     z.height = MAX(z.height, [self.cell cellSizeForBounds:NSMakeRect(0, 0, w, 1e5)].height); return z;
 }
+// A column inside a row that lines up middles is as high as what it holds. Darling wants that exactly as much as it wants the column to fill the
+// row, and chose the second: the names in the list of downloads were at the top of their rows, not beside their icons.
+// One that says it wants that more (the rows of the page menu) got no more for it.
+static void (*old_moved)(NSView *, SEL); static char low;
+static void moved(NSStackView *self, SEL s) {
+    old_moved(self, s); NSStackView *row = (id)self.superview; if (!self.window || self.orientation != NSUserInterfaceLayoutOrientationVertical || ![row isKindOfClass:[NSStackView class]] || objc_getAssociatedObject(self, &low)) return;
+    if (row.orientation != NSUserInterfaceLayoutOrientationHorizontal || row.alignment != NSLayoutAttributeCenterY ) return; CGFloat hug = [self huggingPriorityForOrientation:NSLayoutConstraintOrientationVertical]; if (hug < 250) return;
+    NSLayoutConstraint *c = [self.heightAnchor constraintEqualToConstant:0]; c.priority = hug > 250 ? 250.3 : 249.7; c.active = YES; objc_setAssociatedObject(self, &low, c, OBJC_ASSOCIATION_RETAIN);
+}
+// Safari measures some boxes of its start page before it shows them. How many lines a text needs is known only once it has its width, and AppKit lays out again
+// after that; here the box about private browsing was a line too low. So the box is laid out as high as it was measured, and grows while a text lacks room.
+// Every new tab asks for the same boxes: what came out for the same texts at the same width is kept.
+static void contents(NSView *v, NSMutableString *all) {
+    if (v.hidden) return; [all appendFormat:@"%s", object_getClassName(v)]; if ([v isKindOfClass:[NSTextField class]]) [all appendFormat:@"“%@” %g", [(NSTextField *)v stringValue], [(NSTextField *)v font].pointSize]; for (NSView *x in v.subviews) contents(x, all);
+}
+static CGFloat lacking(NSView *v) {
+    CGFloat most = 0; if ([v isKindOfClass:[NSTextField class]] && !v.hidden && v.frame.size.width > 0 && [(NSTextField *)v _wrapsAtLayoutWidth]) most = v.intrinsicContentSize.height - v.frame.size.height;
+    for (NSView *x in v.subviews) most = MAX(most, lacking(x)); return most;
+}
+static double (*old_height)(NSView *, SEL, double, id);
+static double height(NSView *self, SEL s, double w, id b) {
+    double h = old_height(self, s, w, b); NSRect was = self.frame; static NSMutableDictionary *kept; if (!kept) kept = [NSMutableDictionary new];
+    NSMutableString *k = [NSMutableString stringWithFormat:@"%g %g ", w, h]; contents(self, k); NSNumber *n = [NSThread isMainThread] ? kept[k] : nil; if (n) return n.doubleValue;
+    for (int i = 0; i < 12; i++) { [self setFrameSize:NSMakeSize(w, h)]; [self layoutSubtreeIfNeeded]; CGFloat more = lacking(self); if (more < 0.5) break; h += ceil(more); }
+    self.frame = was; if ([NSThread isMainThread]) { if (kept.count > 200) [kept removeAllObjects]; kept[k] = @(h); } return h;
+}
 __attribute__((constructor)) static void install(void) {
+    { Method h = class_getInstanceMethod([NSView class], sel_registerName("safari_viewHeightForViewWidth:usingSetUpBlock:")); if (h && [NSTextField instancesRespondToSelector:@selector(_wrapsAtLayoutWidth)]) old_height = (void *)method_setImplementation(h, (IMP)height); }
+    { Method d = class_getInstanceMethod([NSStackView class], @selector(viewDidMoveToWindow)); old_moved = (void *)method_getImplementation(d); class_replaceMethod([NSStackView class], @selector(viewDidMoveToWindow), (IMP)moved, "v@:"); }
     if ([NSTextField instancesRespondToSelector:@selector(_wrapsAtLayoutWidth)]) old_labelSize = (void *)method_setImplementation(class_getInstanceMethod([NSTextField class], @selector(intrinsicContentSize)), (IMP)labelSize);
     Method m = class_getInstanceMethod([NSView class], @selector(calculateVisibleRect)); if (m) old_visible = (void *)method_setImplementation(m, (IMP)visible);
 }

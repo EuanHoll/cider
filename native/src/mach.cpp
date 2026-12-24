@@ -14,6 +14,7 @@ typedef int pid_t;
 extern "C" {
 void dtape_init(const dtape_hooks_t *); void dtape_init_in_thread(); void dtape_timer_fired();
 dtape_task_t *dtape_task_create(dtape_task_t *parent, u32 nsid, void *context, int arch); void dtape_task_inherit_late(dtape_task_t *, dtape_task_t *parent);
+extern bool (*dtape_message_filter)(void *context, void *port, int id, void *body, size_t size); void *dtape_task_bootstrap(dtape_task_t *);
 dtape_thread_t *dtape_thread_create(dtape_task_t *, u64 nsid, void *context);
 u32 dtape_task_self_trap(); u32 dtape_host_self_trap(); u32 dtape_thread_self_trap(); u32 dtape_mach_reply_port();
 u32 dtape_thread_get_special_reply_port(); u32 dtape_mk_timer_create();
@@ -36,7 +37,7 @@ dtape_fileport_result_t dtape_fileport_makeport(dtape_task_t *, int, u32 *); dta
 u32 dtape_csr_default_config();
 struct dtape_kqchan_mach_port *dtape_kqchan_mach_port_create(dtape_task_t *, u32 port, u64 buffer, u64 size, u64 flags, void (*notify)(void *), void *);
 void dtape_kqchan_mach_port_destroy(dtape_kqchan_mach_port *); void dtape_kqchan_mach_port_modify(dtape_kqchan_mach_port *, u64 buffer, u64 size, u64 flags);
-void dtape_kqchan_mach_port_disable_notifications(dtape_kqchan_mach_port *); bool dtape_kqchan_mach_port_has_events(dtape_kqchan_mach_port *);
+void dtape_kqchan_mach_port_disable_notifications(dtape_kqchan_mach_port *); bool dtape_kqchan_mach_port_has_events(dtape_kqchan_mach_port *); void dtape_kqchan_mach_port_told(dtape_kqchan_mach_port *);
 bool dtape_kqchan_mach_port_fill(dtape_kqchan_mach_port *, dtape_thread_t *, void *reply, u64 buffer, u64 size, bool stack);
 void *current_thread(); int clear_wait(void *thread, int result);
 }
@@ -82,6 +83,7 @@ void mach_run(const std::function<void()> &fn) {
 // ending a wait takes other locks, and a thread has one entry for the lists of all locks, so taking one while listed for another ruins both lists.
 static void kernel_wait(KThread *k, bool may_end) {
     bool told = false; for (u64 end = __rdtsc() + 30000; k->suspended && __rdtsc() < end;) _mm_pause();       // most waits are short
+    if (profile_waits && k->suspended) profile_wait(0, 0x1000 | (k->slot ? k->slot->number ? 0x800 | k->slot->number : *(u32 *)k->slot->in : 0) | (may_end ? 0 : 0x2000));
     while (k->suspended) {
         if (!may_end) { WaitForSingleObject(k->event, INFINITE); continue; }
         HANDLE h[2] = {k->event, k->t->wake};
@@ -140,13 +142,22 @@ static DWORD WINAPI timer_main(void *) {
 
 // ---- what the kernel code asks of a task: reading and writing, and calls into its process ----
 static Proc &P(void *c) { return *(Proc *)c; }
-static bool hook_read(void *c, uintptr_t remote, void *local, size_t n) { return proc_copy(P(c), remote, local, n, false); }
+static bool hook_read(void *c, uintptr_t remote, void *local, size_t n) {
+    return proc_copy(P(c), remote, local, n, false);
+}
+static bool hook_message(void *c, void *port, int id, void *body, size_t n) { Proc &p = P(c); return !p.sealed || box_message(p, port && port == p.launchd, (u8 *)body, n, id); }     // before it is sent
+void mach_seal(Proc &p) { mach_run([&] { p.launchd = dtape_task_bootstrap(p.task); }); }
 static bool hook_write(void *c, uintptr_t remote, const void *local, size_t n) { return proc_copy(P(c), remote, (void *)local, n, true); }
 
 static std::mutex objects_lock; static std::map<u64, std::weak_ptr<File>> objects;  // shared memory objects by identity
 static bool hook_fd_identity(int fd, u64 *dev, u64 *ino) {
     FileP f = fd_get(fd); if (!f || !f->id) return false;
     std::lock_guard g(objects_lock); objects[f->id] = f; *dev = 1; *ino = f->id; return true;
+}
+#pragma comment(lib, "onecore.lib")
+bool memory_known(u64 id, HANDLE section) { FileP f; { std::lock_guard g(objects_lock); auto i = objects.find(id); if (i != objects.end()) f = i->second.lock(); } if (!f) f = surface_memory(id); if (f) return f->section && section && CompareObjectHandles(f->section, section);
+    ProcP maker = proc_find((int)(id >> 32)); u64 o[8]; if (!maker || !section || proc_call(*maker, Shared::Find, {(i64)id}, o) <= 0) return false;      // the one who made it, if it still has it in use
+    HANDLE h = take_handle(*maker, o[0]); bool same = h && CompareObjectHandles(h, section); if (h) CloseHandle(h); return same;
 }
 struct Region { u64 start, end, prot, shared, off, file_id; };
 static bool query(void *c, u64 a, Region &r) { u64 o[8]; if (proc_call(P(c), Shared::Query, {(i64)a}, o) <= 0) return false; r = {o[0], o[1], o[2], o[3], o[4], o[5]}; return true; }     // the region at or after `a`
@@ -229,7 +240,7 @@ static dtape_hooks_t hooks() {
     h.task_sync_memory = [](void *, uintptr_t, size_t, int) { return true; };
     h.task_context_dispose = [](void *c, dtape_task_t *t) { ProcP last; if (P(c).task == t) { P(c).task = nullptr; last.swap(P(c).self); } };
     h.task_eternal_id = [](void *c) -> dtape_eternal_id_t { return c ? P(c).serial : 1; };
-    h.task_port_allowed = [](void *, void *, dtape_task_port_flavor_t) { return true; };
+    h.task_port_allowed = [](void *who, void *whose, dtape_task_port_flavor_t f) { bool ok = !P(who).box || who == whose || f == dtape_task_port_flavor_name; if (!ok) box_refused(P(who), "task port of", P(whose).path); return ok; };      // the port to a program is all power over it
     h.sq_futex_wake = [](void *, int) {}; h.sq_region_release = [](void *, size_t, void *, size_t) {};
     return h;
 }
@@ -237,7 +248,7 @@ static dtape_hooks_t hooks() {
 void mach_init() {
     static dtape_hooks_t h = hooks();
     timer = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    dtape_init(&h);
+    dtape_message_filter = hook_message; dtape_init(&h);
     kernel_proc->serial = 1; kernel_proc->process = GetCurrentProcess(); kernel_proc->task = dtape_task_create(nullptr, 0, kernel_proc.get(), ARCH);
     // The rest has to run on a kernel thread.
     HANDLE w = CreateThread(0, 0, [](void *) -> DWORD { run_kernel(mach_adopt(), [] { dtape_init_in_thread(); return 0; }); return 0; }, 0, 0, 0);
@@ -292,33 +303,71 @@ u32 mach_thread_port() { u32 r = 0; mach_run([&] { r = dtape_thread_self_trap();
 enum { Notification = 1, Modify, Read, ProcModify, ProcRead, Arm, Event, Detach, ReadStack };
 struct PortChannel {
     struct Request { u32 number; int pid, tid, pad; u64 buffer, size, flags; };
-    struct Reply { u32 number; int code; u64 ident; int16_t filter; u16 flags; int qos; u64 udata; u32 fflags, xflags; i64 data; u64 ext[4]; };
-    File *file = nullptr; dtape_kqchan_mach_port *d = nullptr; bool may_notify = true;
+    struct What { u64 ident; int16_t filter; u16 flags; int qos; u64 udata; u32 fflags, xflags; i64 data; u64 ext[4]; };
+    struct Reply { u32 number; int code; What w; };
+    struct Sent { u32 number; int code; u32 kind, sequence, more, pad; What w; };
+    File *file = nullptr; dtape_kqchan_mach_port *d = nullptr; bool may_notify = true; std::atomic<bool> own_buffer{true};
     static void notify(void *p) {                       // called by XNU code, from any thread
         auto *c = (PortChannel *)p; IoLock g; if (!c->file || !c->may_notify) return;
         c->may_notify = false; u32 msg[3] = {Notification, 0, 0}; io_push(*c->file, msg, sizeof msg);
     }
+    ~PortChannel() { if (d) mach_run([&] { dtape_kqchan_mach_port_destroy(d); }); }
+    // From now on it may notify again. A port set has a thread that says "something happened" once and waits until that is read: if there is nothing to tell any more it must go on, or no later message is told.
+    void settle() { { IoLock g; may_notify = true; } if (dtape_kqchan_mach_port_has_events(d)) notify(this); else dtape_kqchan_mach_port_told(d); }
     void send(const void *p, size_t n) { IoLock g; if (file) io_push(*file, p, n); }
+    // A message that is to be received into the area the caller of kevent() brings along (0x2: MACH_RCV_MSG) needs a question that names it.
+    void options(u64 size, u64 flags) { own_buffer = !(flags & 2) || size; }
     void handle(const u8 *msg) {
         auto &q = *(const Request *)msg; Reply r = {q.number, 0}; bool again = false;
-        if (q.number == Modify) { dtape_kqchan_mach_port_modify(d, q.buffer, q.size, q.flags); send(&r, 8); again = true; }
+        if (q.number == Modify) { options(q.size, q.flags); dtape_kqchan_mach_port_modify(d, q.buffer, q.size, q.flags); send(&r, 8); if (dtape_kqchan_mach_port_has_events(d)) notify(this); }
         else if (q.number == Read || q.number == ReadStack) {
             bool got = dtape_kqchan_mach_port_fill(d, cur->d, &r, q.buffer, q.size, q.number == ReadStack);
-            r.number = q.number; r.code = got ? 0 : 0xdead; again = !got || !(r.flags & 0x200);     // 0x200: EV_VANISHED, the last event
-            send(&r, sizeof r); IoLock g; may_notify = again;
+            r.number = q.number; r.code = got ? 0 : 0xdead; again = !got || !(r.w.flags & 0x200);     // 0x200: EV_VANISHED, the last event
+            send(&r, sizeof r); if (again) settle();
         } else if (q.number == Detach) { { IoLock g; may_notify = false; } send(&r, 8); }
-        if (again && dtape_kqchan_mach_port_has_events(d)) notify(this);
+    }
+    // Takes back "something happened", if that is all there is to read.
+    bool take_back() {
+        IoLock g; if (!file || file->in->packets.size() != 1 || *(const u32 *)file->in->packets.front().data.data() != Notification) return false;
+        file->in->bytes = 0; file->in->packets.pop_front(); io_publish(*file, false); return true;
+    }
+    // libkqueue looks what we said. "Something happened" would make it ask what (three more trips), so it is told at once.
+    i64 look(void *to, u64 room) {
+        if (room < sizeof(Sent) || !own_buffer || !take_back()) return 0;
+        Reply r = {}; bool got = dtape_kqchan_mach_port_fill(d, cur->d, &r, 0, 0, false), again = !got || !(r.w.flags & 0x200);
+        if (again) settle();
+        if (!got) return -E_AGAIN; *(Sent *)to = {Event, 0, 1, 0, 0, 0, r.w}; return sizeof(Sent);
+    }
+    // The port's messages were received without us: nobody has to be woken for them any more.
+    void received() {
+        if (dtape_kqchan_mach_port_has_events(d) || !take_back()) return;
+        settle();
     }
 };
-static_assert(sizeof(PortChannel::Reply) == 80);
+static_assert(sizeof(PortChannel::Reply) == 80 && sizeof(PortChannel::Sent) == 96);
+static std::multimap<std::pair<Proc *, u32>, std::weak_ptr<PortChannel>> port_channels; static Lock port_channels_lock;      // by the port's name in the process
+static const bool long_way = GetEnvironmentVariableA("CIDER_PORT_NOTICES", 0, 0) != 0;       // for comparison: every event is asked for
 static FileP port_channel_open(const rpc_kqchan_mach_port_open::Call &c) {
-    auto *p = new PortChannel; FileP f = io_channel(); p->file = f.get();
-    p->d = dtape_kqchan_mach_port_create(cur->p->task, c.port_name, c.receive_buffer, c.receive_buffer_size, c.saved_filter_flags, PortChannel::notify, p);
-    if (!p->d) { delete p; return nullptr; }
+    auto p = std::make_shared<PortChannel>(); FileP f = io_channel(); p->file = f.get(); p->options(c.receive_buffer_size, c.saved_filter_flags);
+    p->d = dtape_kqchan_mach_port_create(cur->p->task, c.port_name, c.receive_buffer, c.receive_buffer_size, c.saved_filter_flags, PortChannel::notify, p.get());
+    if (!p->d) return nullptr;
+    auto key = std::make_pair(cur->p, c.port_name);
+    if (!long_way) {
+        f->look = [p](void *to, u64 room) { i64 n = 0; mach_run([&] { n = p->look(to, room); }); return n; };
+        AcquireSRWLockExclusive(&port_channels_lock); port_channels.insert({key, p}); ReleaseSRWLockExclusive(&port_channels_lock);
+    }
     f->on_message = [p](Thread *, const u8 *m, size_t n) { alignas(8) u8 b[64] = {}; memcpy(b, m, std::min(n, sizeof b)); mach_run([&] { p->handle(b); }); };
-    f->on_close = [p] { { IoLock g; p->file = nullptr; } mach_run([&] { dtape_kqchan_mach_port_disable_notifications(p->d); dtape_kqchan_mach_port_destroy(p->d); }); delete p; };
-    if (dtape_kqchan_mach_port_has_events(p->d)) PortChannel::notify(p);
+    f->on_close = [p, key] {
+        AcquireSRWLockExclusive(&port_channels_lock); auto r = port_channels.equal_range(key); for (auto i = r.first; i != r.second;) i = i->second.lock().get() == p.get() ? port_channels.erase(i) : std::next(i); ReleaseSRWLockExclusive(&port_channels_lock);
+        { IoLock g; p->file = nullptr; } mach_run([&] { dtape_kqchan_mach_port_disable_notifications(p->d); });
+    };
+    if (dtape_kqchan_mach_port_has_events(p->d)) PortChannel::notify(p.get());
     return f;
+}
+static void port_received(Proc *p, u32 port) {
+    std::shared_ptr<PortChannel> c[4]; int n = 0;
+    AcquireSRWLockShared(&port_channels_lock); auto r = port_channels.equal_range({p, port}); for (auto i = r.first; i != r.second && n < 4; ++i) if ((c[n] = i->second.lock())) n++; ReleaseSRWLockShared(&port_channels_lock);
+    if (n) mach_run([&] { for (int i = 0; i < n; i++) c[i]->received(); });
 }
 // A process is watched by number, so that the watch survives when it runs another program. IoLock.
 struct ProcChannel { File *file; u32 flags; std::deque<std::pair<u32, i64>> events; bool may_notify = true; };
@@ -370,6 +419,9 @@ static int answer(KThread *k, const u8 *msg, u8 *reply, size_t &size, const std:
     auto *h = (const RpcCallHeader *)msg; int code = 0; Proc &me = *k->p; dtape_task_t *task = me.task;
     auto fd = [&] { return fds.empty() ? -1 : fds[0]; };        // whoever gets it closes it
     auto other = [&](int pid) -> ProcP { ProcP p = proc_find(pid); if (!p || !p->task) { code = 3; return nullptr; } return p; };       // not negated: the caller expects that
+    if (me.sealed) switch (h->number) {                 // settings of the whole system, and what others go by when they ask who this is
+    case rpc_set_system_config::N: case rpc_set_platform_identity::N: case rpc_set_executable_path::N: case rpc_set_process_responsibility::N: case rpc_file_ref_register::N: case rpc_kernel_control_open::N: box_refused(me, "call", rpc_name(h->number)); size = 8; return -E_PERM;
+    }
     auto put_n = [&](u64 at, const void *p, size_t n) { if (!proc_copy(me, at, (void *)p, n, true)) code = -E_FAULT; };
 #define ON(name) case rpc_##name::N: { auto &c = *(const rpc_##name::Call *)msg; auto &r = *(rpc_##name::Reply *)reply; size = sizeof r; (void)c; (void)r;
 #define END } break;
@@ -379,7 +431,7 @@ static std::string settings[2];                         // from Darling's prefsd
     ON(vchroot_path) if (c.buffer_size) put_n(c.buffer, "", 1); r.length = 0; END      // our "/" already is the Mac root
     ON(mldr_path) if (c.buffer_size > 5) put_n(c.buffer, "/mldr", 6); r.length = 5; END    // sys_execve() starts this "loader"; see client.cpp
     ON(kprintf) if (trace_level) trace("[program] %s", get_text(me, c.string, c.string_length).c_str()); END
-    ON(uidgid) dtape_task_uidgid(task, c.new_uid, c.new_gid, &r.old_uid, &r.old_gid); END
+    ON(uidgid) bool keep = me.sealed; dtape_task_uidgid(task, keep ? -1 : c.new_uid, keep ? -1 : c.new_gid, &r.old_uid, &r.old_gid); END
     ON(process_uidgid) if (ProcP p = other(c.pid)) dtape_task_uidgid(p->task, -1, -1, &r.uid, &r.gid); END
     ON(groups) r.old_group_count = 0; END
     ON(task_self_trap) r.port_name = dtape_task_self_trap(); END
@@ -441,7 +493,7 @@ static std::string settings[2];                         // from Darling's prefsd
     ON(unregister_shared_memory) code = -dtape_task_unregister_shared_memory(task, c.address, c.size); END
     ON(iosurface_retain) code = surface_retain(me.pid, fd() < 0 ? nullptr : fd_get(fd()), c.id_hint, c.flags & 1, r.surface_id); END
     ON(iosurface_release) code = surface_release(me.pid, c.surface_id); END
-    ON(iosurface_lookup) if (FileP f = surface_find(me.pid, c.surface_id)) reply_fds.push_back(f); else code = -E_NOENT; r.memory_fd = 0; END
+    ON(iosurface_lookup) if (FileP f = surface_find(me.pid, c.surface_id); f && !(me.sealed && !surface_held(me.pid, c.surface_id))) reply_fds.push_back(f); else code = -E_NOENT; r.memory_fd = 0; END
     ON(iosurface_create_port) FileP f = fd() < 0 ? nullptr : surface_find(me.pid, c.surface_id, fd_get(fd())); int e = f ? dtape_fileport_makeport(task, fd(), &r.port_name) : 1; if (!f) for (int n : fds) fd_close(n); code = !e ? 0 : f ? -E_AGAIN : -E_NOENT; END
     ON(iosurface_get_state) bool global = false; r.memory_users = r.holders = surface_holders(me.pid, c.surface_id, global); r.flags = global; if (!r.holders) code = -E_NOENT; END
     OK(iosurface_set_usage) OK(iosurface_port_use_count)
@@ -486,6 +538,9 @@ void mach_serve(Slot &s, const std::vector<FileP> &files, std::vector<FileP> &re
     else if (!size) size = rpc_reply_size(h->number);
     dtape_thread_returning_to_user(k->d);
     dtape_thread_exiting(k->d);
+    if (!code && (h->number == rpc_mach_msg_overwrite::N || h->number == rpc_mach_msg_overwrite_aux::N)) {
+        auto *m = (const rpc_mach_msg_overwrite::Call *)msg; if (m->option & 2) port_received(k->p, m->rcv_name);       // the same fields come first in both
+    }
     rh->number = h->number; rh->code = code;
     memcpy(s.out, reply, sizeof reply); s.out_size = (u32)size;
     // A fileport and registered memory keep their descriptor, every other request is done with it.

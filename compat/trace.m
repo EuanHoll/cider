@@ -1,4 +1,5 @@
 // SOW_TRACE=selector,selector: prints each call of these methods, with its objects and numbers, and where it is when it isn't back after a second.
+// SOW_TRACE_STACK=selector,selector: from where these are called.
 // For methods that return no struct or fraction and take no structs. SOW_TRACE_WITHIN=selector: only calls made while this one, also in the list, runs.
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
@@ -20,6 +21,8 @@ static void *trace(id self, SEL s, MORE) {
         for (int n = 0; n < 8; n++) if (traced[found].objects >> n & 1) { NSString *o = all[n] ? [(id)all[n] description] : @"nil"; [text appendFormat:@" | %@", o.length > 90 ? [o substringToIndex:90] : o]; }
         for (int n = 0; n < 3 && n < traced[found].fractions; n++) [text appendFormat:@" | %g", some[n]];
         fprintf(stderr, "[trace] %.3f %s %s %s%s\n", CACurrentMediaTime(), pthread_main_np() ? "main" : "thread", class_getName(traced[found].c), sel_getName(s), text.UTF8String);
+        static NSArray *from; static dispatch_once_t once; dispatch_once(&once, ^{ const char *e = getenv("SOW_TRACE_STACK"); from = e ? [[[NSString stringWithUTF8String:e] componentsSeparatedByString:@","] retain] : nil; });
+        if ([from containsObject:NSStringFromSelector(s)]) for (NSString *l in [NSThread callStackSymbols]) fprintf(stderr, "[trace]     from %s\n", l.UTF8String);
     }
     CFRunLoopTimerRef late = NULL;
     if (say && pthread_main_np()) {

@@ -6,6 +6,7 @@
 
 extern "C" u64 ns_per_tick, realtime_offset;
 static Shared *shared; static bool relaying; static HANDLE server_process, call_event, done_event, new_event;
+bool boxed; u32 box_kind;                               // shut in: from now on; and what for, or 0 (sandbox.cpp)
 static File *remote_files[MAX_REMOTE];                  // IoLock
 
 // Not exit(): Mac threads may hold any lock, and Windows' clean-up would wait for it.
@@ -15,14 +16,15 @@ void process_exit(int code, int sig) {
     TerminateProcess(GetCurrentProcess(), code); for (;;) Sleep(INFINITE);
 }
 
-template <class F> static bool spin(F done) { for (u64 end = __rdtsc() + 15000; __rdtsc() < end; _mm_pause()) if (done()) return true; return done(); }     // about 5 microseconds
+template <class F> static bool spin(F done, u64 ticks = 15000) { for (u64 end = __rdtsc() + ticks; __rdtsc() < end; _mm_pause()) if (done()) return true; return done(); }     // about 5 microseconds
 
 // ---- requests ----
 // Hands over what is in the slot and waits for the answer. A signal that comes meanwhile makes the server stop waiting.
 static void exchange(Thread *t) {
     Slot &s = *t->slot; bool told = false; s.interrupt = 0; u32 n = ++s.asked;
     if (s.server_sleeps.exchange(0)) SetEvent(t->ask);
-    if (spin([&] { return s.answered == n; })) return;
+    if (spin([&] { return s.answered == n; }, s.number == H_FILE ? 300000 : 15000)) return;      // the server opens a file in 40 to 100 microseconds, and to sleep and be woken takes as long again
+    if (profile_waits) profile_wait(t, 0x1000 | (s.number ? 0x800 | s.number : *(u32 *)s.in));
     while (s.answered != n) {
         s.client_sleeps = 1; if (s.answered == n) break;
         if (!told && interrupted(t)) { told = true; s.interrupt = 1; SetEvent((HANDLE)s.wake); }
@@ -72,6 +74,18 @@ i64 server(u32 what, std::initializer_list<u64> a, u64 *out, const std::vector<F
     ask(t, what, send, receive);
     if (out) memcpy(out, s.out + 8, 32);
     return *(i64 *)s.out;
+}
+
+i64 broker(u32 what, const std::wstring &w, u64 x, u64 y, u64 z, u64 buffer, u64 *out) {
+    if (!self() || !self()->slot) return ERROR_ACCESS_DENIED; return server(H_FILE, {what, (u64)w.data(), w.size() * 2, x, y, z, buffer}, out);
+}
+// Gives up what a process has that is not shut in. Afterwards Windows opens nothing more for us by its name; so what Windows' own libraries open once, they open now.
+void files_ready(); void inet_before_box(); extern Known *known_files;
+void box_enter() {
+    if (!box_kind) return; u8 b[16]; BCryptGenRandom(0, b, sizeof b, BCRYPT_USE_SYSTEM_PREFERRED_RNG); files_ready(); if (box_kind != BOX_PAGE) inet_before_box(); if (box_kind == BOX_GPU) for (const char *l : {"libvulkan.so.1", "libLLVM-21.so"}) library_open(l); fflush(stderr);
+    u64 out[4] = {}; if (server(H_TOKEN, {T_SEAL}, out) || !RevertToSelf()) die("cannot be shut in (error %lu)", GetLastError()); boxed = true;
+    if (out[0]) known_files = (Known *)MapViewOfFile((HANDLE)out[0], FILE_MAP_READ, 0, 0, 0), CloseHandle((HANDLE)out[0]);
+    if (HANDLE h = box_kind == BOX_GPU ? INVALID_HANDLE_VALUE : CreateFileW(L"\\\\?\\C:\\", FILE_READ_ATTRIBUTES, 7, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0); h != INVALID_HANDLE_VALUE) die("is not shut in");
 }
 
 // ---- libsystem_kernel's requests: messages over a "socket to darlingserver" that each thread has ----
@@ -152,7 +166,7 @@ static Welcome connect_to(HANDLE pipe, int want_pid) {
     call_event = CreateEventW(0, FALSE, FALSE, 0); done_event = CreateEventW(0, FALSE, FALSE, 0); new_event = CreateEventW(0, FALSE, FALSE, 0);
     Hello h = {PROTOCOL, want_pid, (u64)section, (u64)call_event, (u64)done_event, (u64)new_event}; Welcome w; DWORD n;
     if (!WriteFile(pipe, &h, sizeof h, &n, 0) || !ReadFile(pipe, &w, sizeof w, &n, 0) || n != sizeof w || w.error) die("the server refuses us (error %lu)", GetLastError());
-    CloseHandle(pipe); CloseHandle(section);
+    CloseHandle(pipe); CloseHandle(section); box_kind = w.box;
     my_pid = w.pid; ns_per_tick = shared->ns_per_tick; realtime_offset = shared->realtime_offset;       // one clock for all
     CloseHandle(CreateThread(0, 1 << 18, helper_main, 0, STACK_SIZE_PARAM_IS_A_RESERVATION, 0)); return w;
 }

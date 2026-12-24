@@ -8,13 +8,19 @@
 #import <QuartzCore/CATransform3D.h>
 @interface NSObject (SOWAnimation) - (CGFloat)_solveForInput:(CGFloat)t; - (BOOL)_hasAnyAnimations; - (NSArray *)presentationModifiers; - (id)_context; - (void)startTimerIfNeeded; - (BOOL)additive; @end
 
+// Where a spring is after a time: 0 at its start, 1 at rest.
+@protocol SOWSpring - (CGFloat)mass; - (CGFloat)stiffness; - (CGFloat)damping; - (CGFloat)initialVelocity; @end
+static double spring(id<SOWSpring> a, double t) {
+    double m = a.mass > 0 ? a.mass : 1, k = a.stiffness > 0 ? a.stiffness : 100, w = sqrt(k / m), z = a.damping / (2 * sqrt(k * m)), v = a.initialVelocity;
+    if (z >= .999) return 1 - exp(-w * t) * (1 + (w - v) * t); double d = w * sqrt(1 - z * z); return 1 - exp(-z * w * t) * (cos(d * t) + (z * w - v) / d * sin(d * t));
+}
 // How far an animation is: 0 to 1, after repeats and reversing. local: the time in it, for the members of a group. NO: it shows nothing now.
 static BOOL progress(CAAnimation *a, CFTimeInterval now, BOOL member, double *at, CFTimeInterval *local) {
     double once = a.duration, all = once * (a.autoreverses ? 2 : 1), end = a.repeatDuration > 0 ? a.repeatDuration : all * (a.repeatCount > 0 ? a.repeatCount : 1), t = a.timeOffset; if (once <= 0) return NO;
     if (a.speed && (member || a.beginTime)) t += (now - a.beginTime) * a.speed;                  // without a beginning it waits for its first picture; without speed it is held
     NSString *fill = a.fillMode; BOOL both = [fill isEqual:kCAFillModeBoth]; if (t < 0) { if (!both && ![fill isEqual:kCAFillModeBackwards]) return NO; t = 0; }
     BOOL over = t >= end; if (over) { if (t > end && !both && ![fill isEqual:kCAFillModeForwards]) return NO; t = end; }
-    double r = fmod(t, all); if (over && end > 0 && r < 1e-9) r = all; if (r > once) r = all - r; *local = r; r /= once; *at = a.timingFunction ? [a.timingFunction _solveForInput:r] : r; return YES;
+    double r = fmod(t, all); if (over && end > 0 && r < 1e-9) r = all; if (r > once) r = all - r; *local = r; r /= once; *at = [a isKindOfClass:objc_getClass("CASpringAnimation")] && [a respondsToSelector:@selector(stiffness)] ? spring((id)a, *local) : a.timingFunction ? [a.timingFunction _solveForInput:r] : r; return YES;
 }
 
 typedef struct { double x, y, turn, skew, width, height; } Parts;
@@ -37,6 +43,9 @@ static id between(id a, id b, double t) {
             double turn = remainder(q.turn - p.turn, 2 * M_PI), *u = (double *)&p, *v = (double *)&q; for (int i = 0; i < 6; i++) if (u + i != &p.turn) u[i] += (v[i] - u[i]) * t; p.turn += turn * t; return [NSValue valueWithCATransform3D:whole(p)];
         }
         CGFloat *u = (CGFloat *)&x, *v = (CGFloat *)&y; for (int i = 0; i < 16; i++) u[i] += (v[i] - u[i]) * t; return [NSValue valueWithCATransform3D:x];
+    }
+    if ((n == sizeof(CGPoint) || n == sizeof(CGRect)) && strchr([a objCType], 'd')) {       // a place, a size or both
+        CGFloat x[4], y[4]; [a getValue:x]; [b getValue:y]; for (NSUInteger i = 0; i < n / sizeof *x; i++) x[i] += (y[i] - x[i]) * t; return [NSValue valueWithBytes:x objCType:[a objCType]];
     }
     if (n == 20 * sizeof(float)) { float x[20], y[20]; [a getValue:x]; [b getValue:y]; for (int i = 0; i < 20; i++) x[i] += (y[i] - x[i]) * t; return [NSValue valueWithBytes:x objCType:[a objCType]]; }  // a colour matrix
     return t < .5 ? a : b;
@@ -91,6 +100,9 @@ static void layer(id self, SEL s, CALayer *l, CFTimeInterval now, CGFloat above,
     if (SOWPictureTime) now = SOWPictureTime; last_picture = now;
     if (l == shown || (![l _hasAnyAnimations] && !l.presentationModifiers.count)) { old_layer(self, s, l, now, above, flipped, parent, frame, clip); return; }
     CATransform3D m = old_transform(l, @selector(transform)); float o = old_opacity(l, @selector(opacity)); NSValue *base = [NSValue valueWithCATransform3D:m], *v = SOWAnimated(l, @"transform", base, now); NSNumber *w = SOWAnimated(l, @"opacity", nil, now);
+    // A place that is animated under another name than Core Animation's own, or in a group, like the address that slides to the middle of its field: as a move by the difference.
+    NSValue *from = [l animationForKey:@"position"] ? nil : [NSValue valueWithPoint:NSPointFromCGPoint(l.position)], *to = from ? SOWAnimated(l, @"position", from, now) : nil;
+    if (to != from) { NSPoint p = to.pointValue; CGPoint q = l.position; v = [NSValue valueWithCATransform3D:CATransform3DConcat([v CATransform3DValue], CATransform3DMakeTranslation(p.x - q.x, p.y - q.y, 0))]; }
     CALayer *was = shown; BOOL t0 = turns, f0 = fades; CATransform3D m0 = turned; float o0 = faded;
     shown = l; turns = v != base; if (turns) turned = [v CATransform3DValue]; fades = w != nil; faded = w ? MAX(0, MIN(1, w.floatValue)) : o;
     old_layer(self, s, l, now, above, flipped, parent, frame, clip); shown = was; turns = t0; fades = f0; turned = m0; faded = o0;

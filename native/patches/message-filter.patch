@@ -1,0 +1,40 @@
+--- a/duct-tape/src/task.c
++++ b/duct-tape/src/task.c
+@@ -2794,3 +2794,18 @@
+ }
+ 
+ // </copied>
++
++// Messages of a task that is shut in: the filter (set once, before the first task) decides; `port` is only to be compared with what dtape_task_bootstrap() gave.
++bool (*dtape_message_filter)(void* context, void* port, int id, void* body, size_t size) = NULL;
++bool dtape_message_allowed(task_t xnu_task, void* port, int id, void* body, size_t size) {
++	if (!dtape_message_filter || !xnu_task || xnu_task == kernel_task) {
++		return true;
++	}
++	return dtape_message_filter(dtape_task_for_xnu_task(xnu_task)->context, port, id, body, size);
++}
++void* dtape_task_bootstrap(dtape_task_t* task) {
++	itk_lock(&task->xnu_task);
++	void* port = task->xnu_task.itk_bootstrap;
++	itk_unlock(&task->xnu_task);
++	return port;
++}
+--- a/duct-tape/xnu/osfmk/ipc/mach_msg.c
++++ b/duct-tape/xnu/osfmk/ipc/mach_msg.c
+@@ -774,7 +774,15 @@
+ 		dthread->kobject_restart_requested = false;
+ #endif /* __DARLING__ */
+ 
+-		mr = ipc_kmsg_send(kmsg, option, msg_timeout);
++		// A task that is shut in may not send everything. Here the port's name has been looked up and the message is the kernel's copy: the sender can change neither any more.
++		// A refused one goes as if its receiver had thrown it away: who waits for an answer hears that there is none.
++		extern bool dtape_message_allowed(struct task* task, void* port, int id, void* body, size_t size);
++		if (dtape_message_allowed(current_task(), kmsg->ikm_header->msgh_remote_port, kmsg->ikm_header->msgh_id, kmsg->ikm_header + 1, kmsg->ikm_header->msgh_size - sizeof(*kmsg->ikm_header))) {
++			mr = ipc_kmsg_send(kmsg, option, msg_timeout);
++		} else {
++			ipc_kmsg_destroy(kmsg);
++			mr = MACH_MSG_SUCCESS;
++		}
+ 
+ #ifdef __DARLING__
+ 		boolean_t restart = dthread->kobject_restart_requested;

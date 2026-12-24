@@ -24,29 +24,27 @@ if __name__ == '__main__' and sys.argv[1:] != ['inside']:
 if __name__ == '__main__':
     assert not information(user.GetProcessWindowStation(), 1)[8] & 1, 'this is the window station of the user'      # WSF_VISIBLE
     from window import App, build, check, checks
-    shell = subprocess.Popen(['powershell', '-NoProfile', '-STA', '-Command', '-'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8')
-    def windows(code):                                  # .NET's answer, in one line
-        shell.stdin.write(f"try {{ {code} }} catch {{ \"$_\" }}; 'done'\n"); shell.stdin.flush(); r = []
-        while (l := shell.stdout.readline()) and l.strip() != 'done': r.append(l.strip())
-        return '|'.join(r)
-    windows('[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $C = [Windows.Forms.Clipboard]')
-    windows("$C::SetText('Windows ' + [char]0xe9 + [char]0x6f22 + \"`r`nline 2\")")
+    folder = tempfile.mkdtemp(prefix='cider-board-'); tool = folder + '\\board.exe'       # not PowerShell, which hung on the PC this was written on
+    r = subprocess.run([os.environ['WINDIR'] + r'\Microsoft.NET\Framework64\v4.0.30319\csc.exe', '/nologo', '/codepage:65001', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/out:' + tool, str(here / 'clipboard.cs')], capture_output=True, text=True); assert not r.returncode, r.stdout
+    shell = subprocess.Popen([tool], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf8')
+    def windows(what, text=''): shell.stdin.write(f'{what}\t{text}\n'); shell.stdin.flush(); return shell.stdout.readline().rstrip('\n')
+    windows('text', 'Windows é漢\\nline 2')
     a = App(build / 'appkit' / 'window', 'board'); check('the Mac program starts', a.wait('^ready', seconds=25), a.lines)
-    def to_mac(name, code, pattern): n = len(a.lines); windows(code); check(name, a.wait(pattern, n), a.lines[n:])
-    def to_windows(name, what, code, expected):
-        n = len(a.lines); windows(f"$C::SetText('give {what}')"); a.wait('^board', n); r = ''
+    def to_mac(name, pattern, *what): n = len(a.lines); windows(*what); check(name, a.wait(pattern, n), a.lines[n:])
+    def to_windows(name, what, expected, asked=None):
+        n = len(a.lines); windows('text', 'give ' + what); a.wait('^board', n); r = ''
         for _ in range(20):
-            if (r := windows(code)) == expected: break
+            if (r := windows(asked or what + '?')) == expected: break
             __import__('time').sleep(.1)
         check(name, r == expected, r)
     check('text copied before it started', a.wait(r"^board text 'Windows é漢\|line 2'"), a.lines)
-    to_mac('text to the Mac', "$C::SetText('second')", "^board text 'second'")
-    to_mac('formatted text to the Mac', r"""$d = New-Object Windows.Forms.DataObject; $d.SetText('fat'); $h = '<html><body><!--StartFragment--><b>fat</b><!--EndFragment--></body></html>'; $o = 'Version:0.9{0}StartHTML:0000000105{0}EndHTML:{1:d10}{0}StartFragment:0000000137{0}EndFragment:0000000147{0}' -f "`r`n", (105 + $h.Length); $d.SetData('HTML Format', $o + $h); $C::SetDataObject($d, $true)""", "^board text 'fat' html '<meta charset=\"utf-8\"><b>fat</b>'")
-    to_mac('a picture to the Mac', "$b = New-Object Drawing.Bitmap 5, 4; $b.SetPixel(1, 0, [Drawing.Color]::FromArgb(255, 200, 100, 50)); $C::SetImage($b)", r'picture 5x4 200 100 50')
-    to_windows('text from the Mac', 'text', "$C::GetText() -replace \"`r`n\", '/'", 'Mac é 漢 😀/line 2')
-    # HTML is UTF-8 on the clipboard; this .NET reads it in the old code page, which the test undoes
-    to_windows('formatted text from the Mac', 'html', "$C::GetText(); $h = [Text.Encoding]::UTF8.GetString([Text.Encoding]::Default.GetBytes($C::GetText('Html'))); $h.Substring($h.IndexOf('<html>'))", 'bold é|<html><body><!--StartFragment--><b>bold</b> é<!--EndFragment--></body></html>')
-    to_windows('a link from the Mac', 'link', "$C::GetText(); $h = $C::GetText('Html'); [regex]::Match($h, '<a .*</a>').Value", 'https://example.com/?a=1&b=2|<a href="https://example.com/?a=1&amp;b=2">A &lt;page></a>')
-    to_windows('a picture from the Mac', 'picture', "$i = $C::GetImage(); $C::ContainsText(); \"$($i.Width)x$($i.Height)\"; $b = New-Object Drawing.Bitmap $i; $b.GetPixel(1, 0).Name; $b.GetPixel(0, 1).Name; $b.GetPixel(2, 1).Name", 'False|3x2|ffff0000|ff0000ff|ff7f7fff')
-    to_windows('and as PNG, with its transparency', 'picture', "$b = New-Object Drawing.Bitmap $C::GetDataObject().GetData('PNG'); $b.GetPixel(1, 0).Name; $b.GetPixel(2, 1).A", 'ffff0000|128')
-    a.p.kill(); shell.kill(); print(f'{sum(checks)} of {len(checks)} passed'); sys.exit(not all(checks))
+    to_mac('text to the Mac', "^board text 'second'", 'text', 'second')
+    to_mac('formatted text to the Mac', "^board text 'fat' html '<meta charset=\"utf-8\"><b>fat</b>'", 'fat')
+    to_mac('a picture to the Mac', r'picture 5x4 200 100 50', 'picture')
+    to_mac('files from Explorer to the Mac', r'^files win.ini\|notepad.exe urls 2', 'files')
+    to_windows('text from the Mac', 'text', 'Mac é 漢 😀/line 2')
+    to_windows('formatted text from the Mac', 'html', 'bold é|<html><body><!--StartFragment--><b>bold</b> é<!--EndFragment--></body></html>')
+    to_windows('a link from the Mac', 'link', 'https://example.com/?a=1&b=2|<a href="https://example.com/?a=1&amp;b=2">A &lt;page></a>')
+    to_windows('a picture from the Mac', 'picture', 'False|3x2|ffff0000|ff0000ff|ff7f7fff')
+    to_windows('and as PNG, with its transparency', 'picture', 'ffff0000|128', 'png?')
+    a.p.kill(); shell.kill(); shell.wait(); os.remove(tool); os.rmdir(folder); print(f'{sum(checks)} of {len(checks)} passed'); sys.exit(not all(checks))

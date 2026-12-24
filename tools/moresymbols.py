@@ -2,7 +2,7 @@
 usage: moresymbols.py <folder of the @tabler/icons package>"""
 import os, re, sys
 # symbol: icon, "+" for the filled one
-MAP = """apple.page.menu file-text; apple.page.menu.badge.sparkles file-text; appstore building-store; arrow.down.document file-download; arrow.forward.square square-arrow-right
+MAP = """appearance.darkmode.inverse contrast; PrivacyReportShield shield-half; apple.page.menu file-text; apple.page.menu.badge.sparkles file-text; appstore building-store; arrow.down.document file-download; arrow.forward.square square-arrow-right
 arrow.trianglehead.2.clockwise.rotate.90.circle refresh; bluetooth.circle.fill bluetooth; checkmark.rectangle.stack.fill square-check
 chevron.backward.circle.fill +circle-chevron-left; chevron.down.2 chevrons-down; chevron.forward.2 chevrons-right; chevron.forward.circle circle-chevron-right
 circle.righthalf.filled contrast; circlebadge.fill +circle; curlybraces.square braces; desktopcomputer.and.arrow.down device-desktop-down

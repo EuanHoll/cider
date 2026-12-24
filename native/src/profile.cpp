@@ -1,6 +1,7 @@
 // Where the processor's time goes. With CIDER_PROFILE=folder each process waits for tests/profile.py; between its two signals the threads that
 // used the processor are looked at every ms, and the call stacks, Mac and Windows, end up in folder\PID.txt. The main thread is looked at also when it
 // waits, with the time ("W" lines; CIDER_PROFILE_START=1: from the process's start, without the first signal): bench.py --gaps shows from that what a picture that came late had waited for.
+// Every time a thread goes to sleep is counted too, with the calls that led there ("C" lines, tests/profile.py --waits yes): thousands of short sleeps a second cost more than the work between them.
 // CIDER_PROFILE_ALL=1: the same for every thread that did something so far ("V" lines, with the thread's number): what one process waits for is often another one's painting thread.
 #include "host.h"
 #include <dbghelp.h>
@@ -14,14 +15,15 @@ bool mac(u64 a) { return a >= 0x100000000 && a < 0x7000'0000'0000; }
 bool unwind(DWORD64 base, RUNTIME_FUNCTION *fn, CONTEXT &c) { void *data; DWORD64 frame; __try { RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fn, &c, &data, &frame, nullptr); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
 size_t copy_at(u64 at, void *to, size_t n) { SIZE_T got = 0; ReadProcessMemory(GetCurrentProcess(), (void *)at, to, n, &got); return got; }
 
+std::mutex waits_lock; std::map<std::vector<u64>, u64> waits;
 DWORD WINAPI main_(void *folder_) {
-    std::wstring folder = *(std::wstring *)folder_; HANDLE go = CreateEventW(0, 0, 0, (L"Local\\cider-profile-" + std::to_wstring(GetCurrentProcessId())).c_str());
+    std::wstring folder = *(std::wstring *)folder_; HANDLE go = CreateEventW(0, 0, 0, (L"Local\\cider-profile-" + std::to_wstring(GetCurrentProcessId())).c_str()); if (!go) return 0;       // a process that is shut in may not make it: its waits would end at once, for ever
     HANDLE soon = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS), both[] = {go, soon};     // a plain wait would take a tick of 15 ms, as long as a picture
     bool every = GetEnvironmentVariableW(L"CIDER_PROFILE_ALL", 0, 0) != 0;
     for (;;) {
         static bool now_ = GetEnvironmentVariableW(L"CIDER_PROFILE_START", 0, 0) != 0; if (!now_) WaitForSingleObject(go, INFINITE); now_ = false; SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         std::map<DWORD, Seen> threads; std::map<std::pair<DWORD, std::vector<u64>>, Count> stacks; std::vector<std::pair<u64, std::vector<u64>>> main; std::vector<std::tuple<DWORD, u64, std::vector<u64>>> others; DWORD first = 0; LARGE_INTEGER f, begin, now; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&begin); u64 tsc = __rdtsc(); int round = 0;
-        LARGE_INTEGER ms; ms.QuadPart = -10000;
+        LARGE_INTEGER ms; ms.QuadPart = -10000; { std::lock_guard g(waits_lock); waits.clear(); } profile_waits = true;
         while (SetWaitableTimer(soon, &ms, 0, 0, 0, 0) && WaitForMultipleObjects(2, both, FALSE, INFINITE) != WAIT_OBJECT_0) {
             if (round++ % 50 == 0) {                    // new threads
                 for (HANDLE h = 0, next; NtGetNextThread(GetCurrentProcess(), h, THREAD_ALL_ACCESS, 0, 0, &next) >= 0; h = next) {
@@ -54,7 +56,7 @@ DWORD WINAPI main_(void *folder_) {
                 auto &k = stacks[{id, std::vector<u64>(frames, frames + n)}]; k.cycles += used; k.times++;
             }
         }
-        QueryPerformanceCounter(&now); double seconds = double(now.QuadPart - begin.QuadPart) / f.QuadPart, hz = (__rdtsc() - tsc) / seconds; SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+        profile_waits = false; QueryPerformanceCounter(&now); double seconds = double(now.QuadPart - begin.QuadPart) / f.QuadPart, hz = (__rdtsc() - tsc) / seconds; SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
         static bool symbols = SymInitialize(GetCurrentProcess(), nullptr, TRUE); SymRefreshModuleList(GetCurrentProcess()); std::map<u64, std::string> names;
         auto name = [&](u64 a) -> std::string & {
             auto &s = names[a]; if (!s.empty()) return s; char b[700]; RegionInfo r;
@@ -69,9 +71,16 @@ DWORD WINAPI main_(void *folder_) {
         for (auto &[k, c] : stacks) { fprintf(o, "S\t%lu\t%llu\t%llu", k.first, c.cycles, c.times); for (u64 a : k.second) fprintf(o, "\t%s", name(a).c_str()); fprintf(o, "\n"); }
         for (auto &[t, k] : main) { fprintf(o, "W\t%llu", t); for (u64 a : k) fprintf(o, "\t%s", name(a).c_str()); fprintf(o, "\n"); }
         for (auto &[id, t, k] : others) { fprintf(o, "V\t%lu\t%llu", id, t); for (u64 a : k) fprintf(o, "\t%s", name(a).c_str()); fprintf(o, "\n"); }
+        { std::lock_guard g(waits_lock); for (auto &[k, n] : waits) { fprintf(o, "C\t%llu\t%llu", n, k[0]); for (size_t i = 1; i < k.size(); i++) fprintf(o, "\t%s", name(k[i]).c_str()); fprintf(o, "\n"); } }
         fclose(o); MoveFileExW((path + L".new").c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
     }
 }
+}
+bool profile_waits;
+void profile_wait(Thread *t, u64 why) {                 // why: a futex 1, files 2, the server 0x1000 and the request's number
+    std::vector<u64> k{why}; if (t) k.push_back(t->rip); u64 fp = t ? t->rbp : 0, at[2];
+    while (k.size() < 24 && fp > 0x1000 && !(fp & 7) && copy_at(fp, at, 16) == 16 && at[1]) { k.push_back(at[1] - 1); if (at[0] <= fp) break; fp = at[0]; }
+    std::lock_guard g(waits_lock); waits[k]++;
 }
 // The pictures shown in windows, for tests/bench.py: a list in shared memory that starts again when it is full.
 static struct Frames { u64 count; struct { u64 time; int top, bottom; } at[4096]; } *frames;

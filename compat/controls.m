@@ -15,14 +15,15 @@ static CGFloat lineHeight(NSFont *self, SEL s) { return MAX(old_lineHeight(self,
 static NSCellImagePosition (*old_popUpImage)(NSPopUpButtonCell *, SEL);
 static NSCellImagePosition popUpImage(NSPopUpButtonCell *self, SEL s) { NSCellImagePosition p = old_popUpImage(self, s); return p == NSImageOnly ? p : NSImageLeft; }
 
+BOOL SOWDark(void);                                     // controlslook.m
 // A toolbar item with a picture and a label: the selected one is blue on a rounded grey field.
 static void (*old_itemDraw)(NSToolbarItem *, SEL, NSRect, BOOL);
 static void itemDraw(NSToolbarItem *self, SEL s, NSRect r, BOOL pressed) {
     NSToolbar *bar = self.toolbar; NSImage *image = self.image;
     if (bar.displayMode == NSToolbarDisplayModeIconOnly || bar.displayMode == NSToolbarDisplayModeLabelOnly || [self _contentView] || !image) return old_itemDraw(self, s, r, pressed);
     BOOL selected = [self.itemIdentifier isEqual:bar.selectedItemIdentifier];
-    if (selected) { [[NSColor colorWithCalibratedWhite:0 alpha:0.08] set]; [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 1, 0) xRadius:6 yRadius:6] fill]; }
-    NSColor *color = selected ? [NSColor controlAccentColor] : [NSColor colorWithCalibratedWhite:0 alpha:self.enabled ? 0.65 : 0.3];
+    CGFloat ink = SOWDark(); if (selected) { [[NSColor colorWithCalibratedWhite:ink alpha:0.08] set]; [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 1, 0) xRadius:6 yRadius:6] fill]; }
+    NSColor *color = selected ? [NSColor controlAccentColor] : [NSColor colorWithCalibratedWhite:ink alpha:self.enabled ? 0.65 : 0.3];
     if (pressed) color = [color blendedColorWithFraction:0.4 ofColor:[NSColor blackColor]] ?: color;
     NSMutableDictionary *look = [[[bar _labelAttributes] mutableCopy] autorelease]; look[NSForegroundColorAttributeName] = color;
     NSSize text = [self.label sizeWithAttributes:look], size = { 24, 24 };

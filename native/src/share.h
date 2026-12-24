@@ -37,8 +37,8 @@ struct Shared {
 
 // The first message of a process, over the pipe. The answer is a Welcome.
 struct Hello { u32 version; int want_pid; u64 section, call_event, done_event, new_event; };       // handles in the client
-struct Welcome { int error, pid, parent; u32 blob_size, blob_fds; };      // with a blob: it was started by another one, H_START tells how
-constexpr u32 PROTOCOL = 1;
+struct Welcome { int error, pid, parent; u32 blob_size, blob_fds, box; };      // with a blob: it was started by another one, H_START tells how
+constexpr u32 PROTOCOL = 2;
 
 // Requests of our own: arguments are u64[8] in `in`; the answer is an i64 result and u64[4] in `out`.
 struct ProcInfo { int pid, parent, group, session, threads, ended; u64 user, sys, start, size, resident; char path[1024]; };       // times in ns; then come the arguments
@@ -55,7 +55,26 @@ enum Host : u32 {
     H_SPAWN, H_EXEC, H_FORK, H_PROC, H_WAIT, H_KILL,
     H_GETPID,                                           // (what, pid): parent, group, session
     H_SETPGID, H_SETSID,
+    H_FILE,                                             // (FileAsk, Windows path, its bytes, x, y, z, buffer) = Windows error; {result}: a process that is shut in has its files opened at the server
+    H_COPY,                                             // (file, offset, length, protection) = the section: shared_copy() for such a process
+    H_NET,                                              // (NetAsk, x, y, z, buffer, size): sockets and what Windows knows of the network, for the network's process when it is shut in
+    H_FILM,                                             // (name of a pipe, 158 bytes) = its process: starts ciderfilm.exe for the graphics process when it is shut in
+    H_TOKEN,                                            // (TokenAsk, path or token, bytes, x, y): sandbox extensions
 };
+enum FileAsk : u32 { F_OPEN = 1, F_ATTRIBUTES, F_INFO, F_SET_ATTRIBUTES, F_REMOVE, F_MOVE, F_FOLDER, F_HARD_LINK, F_LINK, F_TIMES, F_SPACE, F_AGAIN };
+// What the server answered about files of the system's own folders, which nobody changes while Safari runs: a page asks for thousands at its start. One table for
+// each root, that shut-in processes can read and only the server writes: places in units of 8 bytes by the name's hash, then the files.
+struct FileInfo { u64 id, created; FILETIME read, written; u64 changed, allocated, size; u32 attributes, tag, links, device, traits, none; u64 volume; u8 id128[16]; };      // Windows' FILE_STAT_BASIC_INFORMATION
+struct KnownFile { u32 hash, error; u16 chars, target; bool whole, bare; FileInfo i; wchar_t *name() { return (wchar_t *)(this + 1); } char *link() { return (char *)(name() + chars); } };      // whole: else only its attributes stay as they are; bare: it has no extended attributes
+struct Known {
+    static constexpr u32 SLOTS = 1 << 16, BYTES = 8 << 20; std::atomic<u32> used, slot[SLOTS];
+    static u32 hash(const std::wstring &w) { u32 h = 2166136261; for (wchar_t c : w) h = (h ^ c) * 16777619; return h; }
+    KnownFile *find(const std::wstring &w, u32 h) { for (u32 i = 0; i < 32; i++) { u32 at = slot[(h + i) % SLOTS].load(std::memory_order_acquire); if (!at) return nullptr; auto *f = (KnownFile *)((u64 *)this + at); if (f->hash == h && f->chars == w.size() && !memcmp(f->name(), w.data(), w.size() * 2)) return f; } return nullptr; }
+};
+enum NetAsk : u32 { N_SOCKET = 1, N_INTERFACES, N_ROUTES, N_NAME_SERVERS };
+enum TokenAsk : u32 { T_SEAL = 1, T_ISSUE, T_CONSUME, T_RELEASE };
+// The programs that handle what comes from the web, and are shut in: sandbox.cpp
+enum Box : u32 { BOX_NONE, BOX_PAGE, BOX_NETWORK, BOX_GPU };
 
 // How a program is to be started; travels as text (see Packer) from the process that asks to the new one.
 struct Packer {

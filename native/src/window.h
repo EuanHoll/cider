@@ -58,6 +58,13 @@ enum {                      // what each takes from win_call -> its result
     WIN_DUE,                // rect.x: when the next picture that this thread draws belongs in the window (in the same time)
                             // -> a second plus how much later than that the latest picture since the last call was ready, in nanoseconds, 0: there was none
     WIN_LOCK,               // p: win_lock, a: 1: locks bytes so that only this Windows user can read them, 0: opens them again -> how many bytes of out are used, -1: no
+    WIN_PASSKEY,            // window: it belongs to, p: win_passkey, a: a number of the caller's own: Windows' dialog for passkeys, until the user is done -> a PASSKEY_ answer
+    WIN_PASSKEY_END,        // a: that number: takes the dialog away, from any thread
+    WIN_PASSKEYS,           // shows nothing -> 0: this Windows has none, else its version of them * 2, + 1 when Windows Hello is set up
+    WIN_DARK,               // -> 1: Windows' apps are to be dark, 0: light (CIDER_LOOK=dark or light decides for tests)
+    WIN_DROP,               // b: a CLIP_ or DROP_ kind, p: where to, a: room -> the size of that kind of what is dragged over a window (WE_DROP)
+    WIN_DROP_ANSWER,        // a: the number of a WE_DROP, b: what would be done: 1 copy, 2 move, 4 link, 0 nothing
+    WIN_DRAG_OUT,           // p: win_drag or 0: Windows goes on with a drag whose pointer has left the program's windows; WE_DRAGGED ends it -> 0: it has not left them, or no button is down
 };
 enum {                      // style
     WS_MAC_TITLED = 1, WS_MAC_CLOSE = 2, WS_MAC_MINIMIZE = 4, WS_MAC_RESIZE = 8,
@@ -68,13 +75,30 @@ enum {                      // style
     WS_MAC_MENU = 2048,     // clicks elsewhere have to reach it
 };
 enum { SURFACE_VISIBLE = 1, SURFACE_OPAQUE = 2 };       // opaque: whatever the alpha of its pixels
-enum { CLIP_TEXT, CLIP_HTML, CLIP_PICTURE, CLIP_KINDS };  // UTF-16; UTF-8; a picture file: from the Mac PNG or TIFF, from Windows PNG
+enum { CLIP_TEXT, CLIP_HTML, CLIP_PICTURE, CLIP_FILES, CLIP_KINDS };  // UTF-16; UTF-8; a picture file: from the Mac PNG or TIFF, from Windows PNG; Mac paths, each with a zero at its end (only from Windows)
+enum { DROP_FILES = CLIP_FILES, DROP_URL = CLIP_KINDS, DROP_KINDS };   // UTF-16
+enum { DROP_ENTER = 1, DROP_MOVE, DROP_LEAVE, DROP_DROPPED };
+enum { DRAG_BACK = -1, DRAG_ESCAPED = -2 };             // over the program's windows again; given up with Escape
 enum { FILES_SAVE = 1, FILES_MANY = 2, FILES_FOLDERS = 4 };
 struct win_files { int64_t flags, choice; const uint16_t *title, *button, *name, *types, *choices; const char *folder; };   // zero-ended or NULL; types: "jpg;png"; choices: a list below, one on each line
 enum { READ_LINE, READ_WRAPPED, READ_WORD };            // a line, one that continues the sentence of the line above, a word of the line before it
 struct win_lock { const void *in; int64_t size; void *out; int64_t room; };
 struct win_read { const void *pixels; int64_t width, height, row; void *out; int64_t room; };     // premultiplied BGRA, the highest row first; out: win_read_items
 struct win_read_item { float corners[8]; int32_t kind, length; };     // x, y from the top left one clockwise, 0 to 1 in the picture; then the text, UTF-16, filled up to 8 bytes
+// Passkeys (src/passkeys.cpp). The numbers without a name here are those of Windows' webauthn.h.
+enum { PASSKEY_REFUSED, PASSKEY_DONE, PASSKEY_NO, PASSKEY_EXISTS, PASSKEY_CONSTRAINT, PASSKEY_UNSUPPORTED, PASSKEY_FAILED };       // refused: not Safari, or not a window of its own; no: cancelled, too late, or none found; exists: one of ids
+enum { PASSKEY_CREATE = 1, PASSKEY_PRIVATE = 2, PASSKEY_PRF = 4, PASSKEY_RESIDENT = 8, PASSKEY_PREFER_RESIDENT = 16, PASSKEY_ENTERPRISE = 32 };
+enum { PASSKEY_HAS_PRF = 1, PASSKEY_HAS_BLOB = 2, PASSKEY_OLD_NAME = 4 };      // has blob: can keep one, or it was read or written; old name: the appid was used
+struct win_bytes { const void *data; int64_t size; };
+struct win_passkey_id { struct win_bytes id, salt[2]; int64_t transports; };   // salt: for this one, instead of the question's
+struct win_passkey {
+    int64_t flags, attachment, verification, attestation, blob, timeout;       // blob: whether one must be possible, or what to do with it
+    const uint16_t *site, *name, *display, *appid; struct win_bytes user, client, blob_data, salt[2];      // zero-ended; client: the JSON that Windows signs the hash of
+    const struct win_passkey_id *ids; int64_t id_count; const int32_t *algorithms; int64_t algorithm_count;
+    void *out; int64_t room;                            // the answer's bytes lie here
+    struct { int64_t flags, used, transports; struct win_bytes id, data, signature, user, blob, secret[2]; } answer;      // data: the attestation object, or the authenticator's data
+};
+struct win_drag { const uint16_t *text, *url, *name; struct win_bytes html, picture; const char *files; int64_t file_bytes; };       // zero-ended or 0; name: of the picture's file, or of the page; picture: a picture file; files: as DROP_FILES
 struct win_clip { const void *data; int64_t size; };    // size: in bytes, 0: not this kind
 struct win_screen { struct win_rect frame, work; double scale, hz; uint32_t id, width, height; uint16_t name[64]; };
 struct win_info { struct win_rect frame; double scale; int32_t visible, minimized, maximized, fullscreen, focused; };
@@ -95,6 +119,9 @@ enum {                      // event kinds
     WE_SCREENS, WE_LAYOUT, WE_CLIPBOARD,     // the monitors, the keyboard layout or the clipboard changed
     WE_NOTE,                // code: the number of a notification (WIN_NOTE) that was clicked
     WE_OPEN,                // another program hands over an address (WIN_ADDRESS)
+    WE_LOOK,                // Windows went dark or light (WIN_DARK)
+    WE_DROP,                // something of another program is dragged over the window; code: DROP_, wx, wy: where, buttons: what may be done with it (as in WIN_DROP_ANSWER), count: a number for the answer
+    WE_DRAGGED,             // the end of WIN_DRAG_OUT; code: what the other program did (as in WIN_DROP_ANSWER), or a DRAG_ number
 };
 struct win_event {
     uint32_t kind; int32_t code, count; uint32_t flags;     // flags: CGEventFlags
@@ -102,7 +129,7 @@ struct win_event {
     uint32_t buttons, first;                                // pressed buttons; first: this click activated the window
     uint16_t text[16], plain[4];
 };
-enum { WM_COPYDATA_ADDRESS = 0x72646461 };              // dwData of the WM_COPYDATA that hands one over, in UTF-16, to any of the windows
+enum { WM_COPYDATA_ADDRESS = 0x72646461, WM_COPYDATA_DROP = 0x706f7264 };              // dwData of the WM_COPYDATA that hands one over, in UTF-16, to any of the windows
 #ifdef __cplusplus                                      // for gl.cpp, from any thread
 bool surface_size(uint64_t surface, int &width, int &height);
 int64_t surface_cost();                                 // how many nanoseconds surface_show and the painting after it take
@@ -111,4 +138,9 @@ struct FilmHole { uint32_t process, film; RECT place, clip; };       // where a 
 void surface_show(uint64_t surface, int width, int height, const uint32_t *pixels, bool opaque, const std::vector<FilmHole> &holes);       // premultiplied BGRA, the lowest row first; holes: from the top left
 void film_paint(HWND h, const std::vector<FilmHole> &holes, const uint32_t *bits, int width, int height, RECT changed, int top);       // in the picture's pixels; it starts at this height of the window
 void film_forget(HWND h);
+// drag.cpp, and what it needs of window.cpp
+void drops_start(HWND h); void drops_end(HWND h); int64_t drop_data(int64_t kind, void *to, int64_t room); void drop_answer(int64_t question, int64_t what); int64_t drop_test(HWND h, const std::wstring &what);
+bool drag_take(const win_drag &g); int drag_run(bool test);
+void drop_event(HWND h, int code, POINT screen, int allowed, int number); bool own_window_at(POINT screen); void drag_moved(POINT screen);
+std::string clip_files(void *hdrop); std::string clip_html(const std::string &html); std::string clip_html_part(const std::string &s);
 #endif

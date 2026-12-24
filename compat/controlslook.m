@@ -4,6 +4,7 @@
 #import <dlfcn.h>
 
 static BOOL dark(void) { NSAppearance *a = [NSAppearance currentAppearance] ?: NSApp.effectiveAppearance; return [[a bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua]; }
+BOOL SOWDark(void) { return dark(); }
 static NSColor *ink(CGFloat strength) { return [NSColor colorWithCalibratedWhite:dark() ? 1 : 0 alpha:strength]; }         // black over light, white over dark
 static NSColor *blue(BOOL pressed) { return pressed ? [NSColor colorWithDeviceRed:0 green:0.44 blue:0.87 alpha:1] : [NSColor colorWithDeviceRed:0 green:0.533 blue:1 alpha:1]; }
 static NSBezierPath *rounded(NSRect r, CGFloat radius) { radius = MIN(radius, MIN(NSWidth(r), NSHeight(r)) / 2); return [NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius]; }
@@ -63,6 +64,7 @@ static void divider(NSSplitView *self, SEL s, NSRect r) { if (self.dividerStyle 
 // A window's main button is the one with Return as its key, blue while the window is in front. Darling kept the first there was, also when its tab went to the back.
 static void (*old_button)(NSButtonCell *, SEL, NSRect, NSView *);
 static void button(NSButtonCell *self, SEL s, NSRect r, NSView *v) {
+    if (!self.isBordered && self.backgroundColor) { [self.backgroundColor setFill]; NSRectFillUsingOperation(r, NSCompositingOperationSourceOver); }  // the grey end of the address field while Reader is on
     NSWindow *w = v.window; if (w && [self.keyEquivalent isEqual:@"\r"] && !self.keyEquivalentModifierMask && w.defaultButtonCell != self) { NSView *was = w.defaultButtonCell.controlView; if (!was || was.window != w || was.isHiddenOrHasHiddenAncestor) [w setDefaultButtonCell:self]; }
     BOOL was = onBlue; onBlue = NO; old_button(self, s, r, v); onBlue = was;
 }
@@ -78,6 +80,9 @@ static NSRect label(NSButtonCell *self, SEL s, NSAttributedString *t, NSRect r, 
     CGFloat d = further(self); r.origin.x += d; r.size.width -= d;
     NSColor *c = onBlue ? [NSColor whiteColor] : !self.isBordered && [v isKindOfClass:[NSButton class]] && [self _hasPlainTextTitle] ? [(NSButton *)v contentTintColor] : nil;
     if (c && t.length) { NSMutableAttributedString *m = [[t mutableCopy] autorelease]; [m addAttribute:NSForegroundColorAttributeName value:self.isEnabled ? c : [c colorWithAlphaComponent:0.5] range:NSMakeRange(0, m.length)]; t = m; }
+    else if (!self.isEnabled && !self.isBordered && t.length && [v.superview.superview isKindOfClass:objc_getClass("StartPageCollectionSectionTitleView")]) {      // off only because there is nothing to fold out: a title all the same
+        NSMutableAttributedString *m = [[t mutableCopy] autorelease]; [m addAttribute:NSForegroundColorAttributeName value:[NSColor labelColor] range:NSMakeRange(0, m.length)]; t = m;
+    }
     return old_label(self, s, t, r, v);
 }
 // A button made without a font has the system's of 13 points, Darling's a document font of 12.

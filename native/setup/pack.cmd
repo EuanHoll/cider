@@ -5,8 +5,7 @@ setlocal
 if not exist "%~1" echo usage: pack.cmd ^<SafariTechnologyPreview.dmg^> & exit /b 1
 if not defined DISTRO set DISTRO=safari-on-windows
 set N=%~dp0..
-for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
-if not defined VSCMD_VER call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul
+call "%~dp0..\env.cmd"
 rem A build of its own: the C library inside the programs, because a plain PC does not have Visual Studio's, and no folder names of this computer.
 cmake -S "%N%" -B "%N%\build\release" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded "-DCMAKE_EXE_LINKER_FLAGS=/INCREMENTAL:NO /PDBALTPATH:%%_PDB%%" >nul || exit /b 1
 cmake --build "%N%\build\release" -- --quiet || exit /b 1

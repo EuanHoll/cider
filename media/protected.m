@@ -21,8 +21,10 @@ static void *listen_(void *none) {
         });
     }
 }
+static void find(void) { static dispatch_once_t once; dispatch_once(&once, ^{ void *l = _elfcalls ? _elfcalls->dlopen("cider-media") : NULL; if (l) call = _elfcalls->dlsym(l, "media_call"); }); }
+uint64_t SOWMediaCall(uint32_t what, uint64_t argument) { find(); return call ? call(what, argument) : 0; }
 BOOL SOWFilmSend(struct film_message m, const void *data, size_t size) {
-    static dispatch_once_t once; dispatch_once(&once, ^{ void *l = _elfcalls ? _elfcalls->dlopen("cider-media") : NULL; if (l) call = _elfcalls->dlsym(l, "media_call"); });
+    find();
     m.size = (uint32_t)size; struct film_send s = { &m, data }; if (!call || !call(MEDIA_FILM_SEND, (uint64_t)&s)) return NO;
     static dispatch_once_t first; dispatch_once(&first, ^{ pthread_t t; pthread_create(&t, NULL, listen_, NULL); pthread_detach(t); }); return YES;
 }

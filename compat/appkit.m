@@ -3,6 +3,7 @@
 
 @implementation NSTabViewItem (SafariOnWindows)
 SOW_OBJECT(image, setImage)
+SOW_OBJECT(toolTip, setToolTip)             // of a tab: Safari hands it on to the tab's button
 @end
 
 @implementation NSApplication (SafariOnWindows)

@@ -31,7 +31,7 @@ static void openLetters(void) {
             mach_port_type_t t = 0; struct known *old = *k; if (!mach_port_type(mach_task_self(), old->port, &t) && t & MACH_PORT_TYPE_SEND) { k = &old->next; continue; }
             *k = old->next; mach_port_deallocate(mach_task_self(), old->port); free(old);
         }
-        struct known *n = calloc(1, sizeof *n); strlcpy(n->name, in.l.name, sizeof n->name); n->port = in.l.port.name; n->next = all; all = n;
+        in.l.name[sizeof in.l.name - 1] = 0; struct known *n = calloc(1, sizeof *n); strlcpy(n->name, in.l.name, sizeof n->name); n->port = in.l.port.name; n->next = all; all = n;
     }
 }
 static kern_return_t find(mach_port_t space, const name_t name, mach_port_t *out) {

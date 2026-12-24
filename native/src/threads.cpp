@@ -1,6 +1,8 @@
 // Threads, the boundary's C++ side, futexes, signals, and the table of functions ("elf_calls") that
 // Darling's libsystem_kernel calls in its loader.
 #include "share.h"
+#include "window.h"
+extern u32 box_kind; bool win_folder(const std::wstring &w); bool win_remove(const std::wstring &w, bool folder);     // files.cpp
 
 extern "C" u64 realtime_offset;
 // ---- code stubs below 4 GiB (Mac programs never map anything there) ----
@@ -161,7 +163,7 @@ static void to_context(Thread *t, CONTEXT *c) {
     c->EFlags = 0x246 | (u32)(t->carry & 1); memcpy(&c->Xmm0, t->xmm, sizeof t->xmm);
 }
 [[noreturn]] static void end_by_signal(int sig) { if (top_level || trace_level || (sig >= 4 && sig <= 11 && sig != 9 && sig != 10)) {
-        fprintf(stderr, "cider: process %d ended by signal %d: %s\n", my_pid, sig, exe_path.c_str()); Thread *t = self(); if (t && t->fault_sig == sig && fault_report) fault_report(&t->fault_was, t->fault_addr);     // the fault that its own handler gave up on
+        fprintf(stderr, "cider: process %d ended by signal %d: %s\n", my_pid, sig, exe_path.c_str()); Thread *t = self(); if (t && t->fault_sig == sig && fault_report) fault_report(&t->fault_was, t->fault_addr); else if (sig == 6 && where_from) where_from();     // the fault that its own handler gave up on, or where it gave up itself
     }
     process_exit(128 + sig, sig);
 }
@@ -216,6 +218,9 @@ static void sigreturn(Thread *t) {
     LinuxContext u = *(LinuxContext *)t->rsp;           // the handler returned, so rsp is just past Frame.ret
     FullContext full; CONTEXT &c = *full.c; to_context(t, &c); c.ContextFlags |= CONTEXT_XSTATE; DWORD n;
     if (u.fpstate) { memcpy(&c.FltSave, (void *)u.fpstate, 464); memcpy(LocateXStateFeature(&c, XSTATE_AVX, &n), (u8 *)u.fpstate + 576, 256); }
+    // Upper halves that are all zero go back as "not in use". While they count as in use, Windows puts them right below rsp at every exception, over the 128 bytes in which
+    // Mac functions keep data (without them it leaves these alone): a page touched for the first time then cost a function its variables, and Safari ended at its first start.
+    static const u8 zero[256] = {}; if (!u.fpstate || !memcmp((u8 *)u.fpstate + 576, zero, 256)) SetXStateFeaturesMask(&c, 0);
     c.R8 = u.r8; c.R9 = u.r9; c.R10 = u.r10; c.R11 = u.r11; c.R12 = u.r12; c.R13 = u.r13; c.R14 = u.r14; c.R15 = u.r15;
     c.Rdi = u.rdi; c.Rsi = u.rsi; c.Rbp = u.rbp; c.Rbx = u.rbx; c.Rdx = u.rdx; c.Rax = u.rax; c.Rcx = u.rcx; c.Rsp = u.rsp; c.Rip = u.rip;
     c.EFlags = (u32)u.eflags & 0xcd5 | 0x202;
@@ -248,7 +253,7 @@ static DWORD WINAPI thread_main(void *p) {
     static u8 *go = stub_alloc({0x4c, 0x89, 0xd1, 0x41, 0xff, 0xe4});    // mov rcx, r10; jmp r12
     t->r10 = s.a1; t->r8 = s.a2; t->r9 = s.a3; t->r12 = s.entry; t->rip = (u64)go; t->rbp = 0;
     t->rsp = (s.stack_top & ~15ull) - 8; *(u64 *)t->rsp = 0;
-    SetEvent(ready);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL); SetEvent(ready);
     t->in_host = false; enter_mac(t);                                       // until darling_thread_terminate
     if (t->free_size) vm_munmap(t->free_addr, t->free_size);
     thread_free(t);
@@ -272,7 +277,7 @@ static u64 thread_create(Thread *t, const u64 *a) {
         *(u64 *)(d + 192) = base; *(u64 *)(d + 200) = size; *(u64 *)(d + 208) = PAGE;
     } else s.stack_top = s.a2;
     s.ready = CreateEventW(0, FALSE, FALSE, 0);
-    HANDLE h = CreateThread(0, 1 << 20, thread_main, &s, STACK_SIZE_PARAM_IS_A_RESERVATION, 0);
+    HANDLE h = CreateThread(0, 1 << 20, thread_main, &s, STACK_SIZE_PARAM_IS_A_RESERVATION, 0); if (h) SetThreadPriority(h, THREAD_PRIORITY_HIGHEST);     // this thread waits for it: on a busy PC up to 40 ms else
     if (!h) { CloseHandle(s.ready); return 0; }
     HANDLE w[2] = {s.ready, h}; WaitForMultipleObjects(2, w, FALSE, INFINITE);
     CloseHandle(h); CloseHandle(s.ready);
@@ -289,13 +294,16 @@ static const std::string ipc_folder = "/private/var/tmp/.posix-ipc";
 static thread_local int elf_errno;
 static FileP ipc_file(const char *kind, const char *name, int flags, int mode) {
     int err = 0; FileP f = open_mac(ipc_folder + "/" + kind + (name + 1), flags, mode, err);
-    if (!f && err == E_NOENT && flags & 0100) { CreateDirectoryW(to_windows(ipc_folder).c_str(), 0); f = open_mac(ipc_folder + "/" + kind + (name + 1), flags, mode, err); }
+    if (!f && err == E_NOENT && flags & 0100) { win_folder(to_windows(ipc_folder)); f = open_mac(ipc_folder + "/" + kind + (name + 1), flags, mode, err); }
     elf_errno = err; return f;
 }
 static u64 ipc_unlink(const char *kind, const char *name) {
-    if (DeleteFileW(to_windows(ipc_folder + "/" + kind + (name + 1)).c_str())) return 0;
+    if (win_remove(to_windows(ipc_folder + "/" + kind + (name + 1)), false)) return 0;
     elf_errno = errno_of(GetLastError()); return (u64)-1;
 }
+// Darling's IOSurface takes a pictures' memory from shm_open() and removes the name at once. As a file it was on the disk: Windows
+// wrote WebGL's and the tiles' pixels there, and made a file for each.
+static bool nameless(const char *name) { static const bool never = GetEnvironmentVariableA("CIDER_SURFACE_FILES", 0, 0) != 0; return !never && !strncmp(name, "/IOSurface.", 11); }
 struct Semaphore { int unused; HANDLE h; };
 static u64 sem_open_(const char *name, int flags, int mode, u32 value) {
     struct { u32 value; wchar_t name[60]; } what = {value};
@@ -327,21 +335,24 @@ static u64 elfcall(Thread *t, u32 n, const u64 *a) {
     case 14: ReleaseSemaphore(((Semaphore *)a[0])->h, 1, 0); return 0;
     case 15: CloseHandle(((Semaphore *)a[0])->h); delete (Semaphore *)a[0]; return 0;
     case 16: return ipc_unlink("sem", (char *)a[0]);
-    case 17: { FileP f = ipc_file("shm", (char *)a[0], (int)a[1], (int)a[2] & 0777); return f ? (u64)fd_put(f, true) : (u64)-1; }
-    case 18: return ipc_unlink("shm", (char *)a[0]);
-    case 0: return !strcmp((char *)a[0], "linux-vdso.so.1") ? 1 : !strcmp((char *)a[0], "cider-window") ? 2 : !strcmp((char *)a[0], "cider-gl") ? 3 : !strcmp((char *)a[0], "cider-media") ? 4 : !strcmp((char *)a[0], "cider-sound") ? 5 : library_open((char *)a[0]);                                       // dlopen
+    case 17: { if (nameless((char *)a[0])) return (u64)fd_put(memory_file((char *)a[0]), true); FileP f = ipc_file("shm", (char *)a[0], (int)a[1], (int)a[2] & 0777); return f ? (u64)fd_put(f, true) : (u64)-1; }
+    case 18: return nameless((char *)a[0]) ? 0 : ipc_unlink("shm", (char *)a[0]);
+    case 0: return !strcmp((char *)a[0], "linux-vdso.so.1") ? 1 : !strcmp((char *)a[0], "cider-window") ? 2 : !strcmp((char *)a[0], "cider-gl") ? 3 : !strcmp((char *)a[0], "cider-media") ? 4 : !strcmp((char *)a[0], "cider-sound") ? 5 : !strcmp((char *)a[0], "cider-box") ? 6 : box_kind == BOX_PAGE ? 0 : library_open((char *)a[0]);                                       // dlopen
     case 2: if (a[0] == 3) return strcmp((char *)a[1], "gl_call") ? 0 : ((u64 *)elf_calls)[35];
         if (a[0] == 2) return strcmp((char *)a[1], "window_call") ? 0 : ((u64 *)elf_calls)[34];
         if (a[0] == 4) return strcmp((char *)a[1], "media_call") ? 0 : ((u64 *)elf_calls)[36];
         if (a[0] == 5) return strcmp((char *)a[1], "sound_call") ? 0 : ((u64 *)elf_calls)[37];
-        if (a[0] > 5) return library_find(a[0], (char *)a[1]);
+        if (a[0] == 6) return strcmp((char *)a[1], "box_call") ? 0 : ((u64 *)elf_calls)[40];
+        if (a[0] > 6) return library_find(a[0], (char *)a[1]);
         return a[0] == 1 && !strcmp((char *)a[1], "__vdso_clock_gettime") ? (u64)fast_clock_gettime : 0;   // dlsym
-    case 34: return window_call((u32)a[0], a[1]);
-    case 35: return gl_call(a[0], (u64 *)a[1], a[2]);
-    case 36: return media_call((u32)a[0], a[1]);
-    case 37: return sound_call((u32)a[0], a[1]);
+    // A page that is shut in could not do these things (Windows refuses it); this only spares it from half trying. The clock of the screen is all it wants
+    case 34: return box_kind == BOX_PAGE && a[0] != WIN_CLOCK && a[0] != WIN_DUE ? a[0] == WIN_LOCK ? -1 : 0 : window_call((u32)a[0], a[1]);
+    case 35: return box_kind == BOX_PAGE ? 0 : gl_call(a[0], (u64 *)a[1], a[2]);
+    case 36: return box_kind == BOX_PAGE ? 0 : media_call((u32)a[0], a[1]);
+    case 37: return box_kind == BOX_PAGE ? 0 : sound_call((u32)a[0], a[1]);
     case 38: return library_call(t, (u32)t->rax >> 8 & 0xffff, a);
     case 39: return path_expand((void *)a[0]);
+    case 40: return box_call((u32)a[0], a + 1);
     case 3: { static u64 msg = (u64)stub_alloc({'n', 'o', ' ', 'L', 'i', 'n', 'u', 'x', ' ', 'l', 'i', 'b', 'r', 'a', 'r', 'i', 'e', 's', 0}); return msg; }
     // Some of Darling's libraries insist on a Linux one (libX11, libEGL, ...). They get one whose functions all return 0:
     // no display, no context. Their users know that case, from a Linux without a screen.
@@ -376,8 +387,8 @@ static u64 elfcall(Thread *t, u32 n, const u64 *a) {
 }
 u64 elf_calls_table() {
     if (elf_calls) return elf_calls;
-    u64 *table = (u64 *)stub_alloc(std::vector<u8>(40 * 8)); elf_calls = (u64)table;
-    for (u32 i = 0; i < 40; i++) {                      // from 34 on: ours, for appkit/, gl/ and media/
+    u64 *table = (u64 *)stub_alloc(std::vector<u8>(41 * 8)); elf_calls = (u64)table;
+    for (u32 i = 0; i < 41; i++) {                      // from 34 on: ours, for appkit/, gl/ and media/
         std::vector<u8> s = {0x49, 0x89, 0xca, 0x59, 0xb8, (u8)i, 0, 0, 0x7e, 0x49, 0xbb};     // mov r10, rcx; pop rcx; mov eax, NR_ELFCALL|i; mov r11, host_entry; jmp r11
         for (int k = 0; k < 8; k++) s.push_back((u8)((u64)host_entry >> k * 8));
         s.insert(s.end(), {0x41, 0xff, 0xe3});

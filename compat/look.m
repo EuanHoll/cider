@@ -187,17 +187,20 @@ static void layoutBar(NSView *self, SEL s, CGFloat width, BOOL setFrame) {
         else w[i] = MAX([item constrainedSize].width + ([v isKindOfClass:[NSButton class]] ? 16 : 6), PlateHeight);
         joined[i] = after; after = YES;
     }
+    BOOL tabs = NO;                                     // the compact layout: tabs and address in one item, which takes all the room there is
+    if (middle < 0) for (int i = 0; i < count; i++) if (!space[i] && [[items[i] _contentView] isKindOfClass:objc_getClass("UnifiedTabBar")]) { middle = i; tabs = YES; joined[i] = NO; if (i + 1 < count) joined[i + 1] = NO; }
     if (middle < 0) return;
     // A Mac hides the three buttons in full screen and brings them back with the menu bar; here they stay, as the way out.
     CGFloat left = ButtonsWidth, right = width - Edge, x[count]; NSMutableArray *plates = [NSMutableArray array], *tints = [NSMutableArray array];
     for (int i = 0; i < middle; i++) if (!space[i]) { if (joined[i]) left -= Gap; x[i] = left; left += w[i] + Gap; }
     for (int i = count - 1; i > middle; i--) if (!space[i]) { right -= w[i]; x[i] = right; if (!joined[i]) right -= Gap; }
-    CGFloat want = [items[middle] _expandWidth:floor(width * 0.42)], room = right - left - Gap; if (room < 80) return;
+    CGFloat room = right - left - (tabs ? 0 : Gap), want = tabs ? room : [items[middle] _expandWidth:floor(width * 0.42)]; if (room < 80) return;
     w[middle] = MIN(want, room); x[middle] = MAX(left, MIN(floor((width - w[middle]) / 2), right - w[middle]));
     for (int i = 0; i < count; i++) {
         if (space[i]) continue;
         NSRect f = NSMakeRect(x[i], (BarHeight - PlateHeight) / 2, w[i], PlateHeight); [items[i] _setItemViewFrame:f];
         NSView *e = [items[i] _enclosingView]; if (e.superview != self) [self addSubview:e];
+        if (tabs && i == middle) continue;              // the tabs have plates of their own
         if (joined[i]) f = NSUnionRect(f, [plates.lastObject rectValue]), [plates removeLastObject], [tints removeLastObject];
         [plates addObject:[NSValue valueWithRect:f]]; [tints addObject:items[i]];
     }
@@ -216,7 +219,7 @@ static void drawBar(NSView *self, SEL s, NSRect r) {
     }
 }
 static NSRect (*old_itemRect)(NSView *, SEL, NSView *);
-static NSRect itemRect(NSView *self, SEL s, NSView *v) { return [v isKindOfClass:[NSControl class]] && inBar(self) ? self.bounds : old_itemRect(self, s, v); }  // all of the plate can be clicked
+static NSRect itemRect(NSView *self, SEL s, NSView *v) { return ([v isKindOfClass:[NSControl class]] || [v isKindOfClass:objc_getClass("UnifiedTabBar")]) && inBar(self) ? self.bounds : old_itemRect(self, s, v); }  // all of the plate can be clicked
 
 // Buttons on a plate have no edge of their own, only a shade while they are pressed.
 static void shade(NSRect r, NSView *v) {

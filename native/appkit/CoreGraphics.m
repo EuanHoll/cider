@@ -44,6 +44,7 @@ static CGRect rect(struct win_rect r) { return CGRectMake(r.x, r.y, r.w, r.h); }
 @implementation WindowsClipboard
 @synthesize source = _source;
 static NSString *const text = @"public.utf8-plain-text", *const html = @"public.html", *const png = @"public.png", *const tiff = @"public.tiff";
+static NSString *const names = @"NSFilenamesPboardType", *const file = @"public.file-url";
 static NSString *escaped(NSString *s) { for (NSArray *p in @[@[@"&", @"&amp;"], @[@"<", @"&lt;"], @[@"\"", @"&quot;"]]) s = [s stringByReplacingOccurrencesOfString: p[0] withString: p[1]]; return s; }
 - (NSInteger) changeCount { return W(WIN_CLIPBOARD); }
 - (void) bumpChangeCount {}
@@ -67,9 +68,15 @@ static NSString *escaped(NSString *s) { for (NSArray *p in @[@[@"&", @"&amp;"], 
 - (void) relinquish { _own = 0; }
 - (NSArray *) remoteTypes {
     int64_t has = [self ownsSelection] ? 0 : W(WIN_CLIPBOARD, .a = 1); NSMutableArray *all = [NSMutableArray array];
+    if (has >> CLIP_FILES & 1) [all addObject: names];
     if (has >> CLIP_TEXT & 1) [all addObject: text]; if (has >> CLIP_HTML & 1) [all addObject: html]; if (has >> CLIP_PICTURE & 1) [all addObject: png]; return all;
 }
 - (NSData *) remoteDataForType: (NSString *) type {
+    if ([type isEqualToString: names] || [type isEqualToString: file]) {        // files that were copied in Explorer
+        int64_t n = W(WIN_PASTE, .b = CLIP_FILES); if (n <= 0) return nil; NSMutableData *d = [NSMutableData dataWithLength: n]; n = MIN(n, W(WIN_PASTE, .b = CLIP_FILES, .p = [d mutableBytes], .a = n)); NSMutableArray *all = [NSMutableArray array];
+        for (const char *p = [d bytes], *end = p + n; p < end; p += strnlen(p, end - p) + 1) { NSString *s = [NSString stringWithUTF8String: p]; if (s) [all addObject: s]; } if (![all count]) return nil;
+        return type == file || [type isEqualToString: file] ? [[[NSURL fileURLWithPath: all[0]] absoluteString] dataUsingEncoding: NSUTF8StringEncoding] : [NSPropertyListSerialization dataWithPropertyList: all format: NSPropertyListXMLFormat_v1_0 options: 0 error: NULL];
+    }
     int kind = [type isEqualToString: text] ? CLIP_TEXT : [type isEqualToString: html] ? CLIP_HTML : [type isEqualToString: png] ? CLIP_PICTURE : -1;
     int64_t n = W(WIN_PASTE, .b = kind); if (n <= 0) return nil; NSMutableData *d = [NSMutableData dataWithLength: n]; [d setLength: MIN(n, W(WIN_PASTE, .b = kind, .p = [d mutableBytes], .a = n))];
     if (kind != CLIP_TEXT) return d;
@@ -172,7 +179,7 @@ static void rested(CFRunLoopTimerRef t, void *self) { ((WindowsConnection *) sel
         @synchronized (self) { [_layout release]; _layout = nil; }
         [[NSDistributedNotificationCenter defaultCenter] postNotificationName: @"com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged" object: nil]; break;
     case WE_CLIPBOARD: [clipboard check]; break;
-    case WE_NOTE: case WE_OPEN: if ([observer respondsToSelector: @selector(nativeConnectionEvent:)]) [observer nativeConnectionEvent: (void *) e]; break;
+    case WE_NOTE: case WE_OPEN: case WE_LOOK: case WE_DROP: case WE_DRAGGED: if ([observer respondsToSelector: @selector(nativeConnectionEvent:)]) [observer nativeConnectionEvent: (void *) e]; break;
     case WE_INACTIVE: _CGSNativeFocusReport(NO); if ([observer respondsToSelector: @selector(nativeConnectionFocusMovedToAnotherClient)]) [observer nativeConnectionFocusMovedToAnotherClient]; break;
     case WE_MOUSE: case WE_WHEEL: case WE_LEAVE: if (w) [self pointer: e window: w]; break;
     case WE_KEY: case WE_FLAGS: case WE_TEXT: [self key: e window: w]; break;

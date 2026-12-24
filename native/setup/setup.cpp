@@ -93,7 +93,7 @@ static void start_page() {
     show([] {
         begin(L"Safari on Windows"); text(L"Cider runs Apple\x2019s Safari Technology Preview on this PC. Safari itself is not part of Cider: you need your own copy from Apple.");
         text(L"1.  Get the version that this Cider was made for:", nullptr, -1, 4); link(supported(), 21); text(L"2.  Choose the downloaded file here, or drop it on this window."); text(L"Apple\x2019s licence allows Safari Technology Preview only on Apple hardware. Whether you use it on this PC is your decision.");
-        text(L"Do not use it for passwords or banking. The sandbox that protects a Mac does nothing here: a web page that breaks out of Safari has all the rights of your Windows account."); text(L"Cider goes to " + places->target + L" and takes about 1.2 GB. It changes nothing else in Windows and needs no administrator."); button(L"Choose the download\x2026", CHOOSE, true); button(L"Open Apple\x2019s download page", PAGE_LINK);
+        text(L"Do not use it for passwords or banking. Web pages run in processes that are shut in, but that is young work which nobody else has examined, and it is less tight than on a Mac."); text(L"Cider goes to " + places->target + L" and takes about 1.2 GB. It changes nothing else in Windows and needs no administrator."); button(L"Choose the download\x2026", CHOOSE, true); button(L"Open Apple\x2019s download page", PAGE_LINK);
     });
 }
 static void remove_page() {

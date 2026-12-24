@@ -2,10 +2,10 @@
 #import "sow.h"
 #import <objc/runtime.h>
 
-static NSString *linkOf(NSArray *items) { // of the first item with an address, else the text
+static NSString *linkOf(NSArray *items) { // of the first item with an address, else the text; Safari's own item for the page in front has a shareItemURL
     NSString *text = nil;
     for (id i in items) {
-        id v = [i respondsToSelector:@selector(activityItemURL)] ? [i performSelector:@selector(activityItemURL)] : [i respondsToSelector:@selector(item)] ? [i performSelector:@selector(item)] : i;
+        id v = [i respondsToSelector:@selector(shareItemURL)] ? [i performSelector:@selector(shareItemURL)] : [i respondsToSelector:@selector(activityItemURL)] ? [i performSelector:@selector(activityItemURL)] : [i respondsToSelector:@selector(item)] ? [i performSelector:@selector(item)] : i;
         if ([v isKindOfClass:[NSURL class]]) return [v absoluteString]; if ([v isKindOfClass:[NSAttributedString class]]) v = [v string]; if ([v isKindOfClass:[NSString class]] && !text) text = v;
     }
     return text;
@@ -29,9 +29,21 @@ static void showPopover(NSSharingServicePicker *self, SEL s, NSRect r, NSView *v
     [self showRelativeToRect:r ofView:v preferredEdge:edge];
 }
 static void hide(id self, SEL s) {}
+// Safari adds entries of its own (bookmark, reading list) in a newer form of the delegate's question.
+@interface NSObject (SOWPicker) - (NSArray *)sharingServicePicker:(id)p sharingServicesForItems:(NSArray *)i mask:(NSUInteger)m proposedSharingServices:(NSArray *)s; @end
+static NSArray *(*old_list)(id, SEL);
+static NSArray *list(NSSharingServicePicker *self, SEL s) {
+    NSArray *had = old_list(self, s); id d = self.delegate; if (![d respondsToSelector:@selector(sharingServicePicker:sharingServicesForItems:mask:proposedSharingServices:)]) return had;
+    NSMutableArray *all = [NSMutableArray array]; Class own = objc_getClass("BrowserSharingService");       // ours come back without a name, wrapped in one of Safari's: the originals follow instead
+    for (NSSharingService *n in [d sharingServicePicker:self sharingServicesForItems:objc_getAssociatedObject(self, &old_list) ?: @[] mask:NSUIntegerMax proposedSharingServices:had])
+        if ([n isKindOfClass:own] && n.title.length && [n.title rangeOfString:@"Dock"].location == NSNotFound) [all addObject:n];      // there is no Dock
+    [all addObjectsFromArray:had]; return all;
+}
+static id (*old_init)(id, SEL, NSArray *); static id init(id self, SEL s, NSArray *items) { if ((self = old_init(self, s, items))) objc_setAssociatedObject(self, &old_list, items, OBJC_ASSOCIATION_RETAIN); return self; }
 __attribute__((constructor)) static void SOWInstallShare(void) {
     Class c = objc_getClass("NSSharingServicePicker"); if (!c) return;
     class_addMethod(c, sel_registerName("showPopoverRelativeToRect:ofView:preferredEdge:completion:"), (IMP)showPopover, "v@:{CGRect={CGPoint=dd}{CGSize=dd}}@Q@?"); class_addMethod(c, sel_registerName("hide"), (IMP)hide, "v@:");
+    Method l = class_getInstanceMethod(c, sel_registerName("_servicesToList")), i = class_getInstanceMethod(c, @selector(initWithItems:)); if (l && i) old_list = (void *)method_setImplementation(l, (IMP)list), old_init = (void *)method_setImplementation(i, (IMP)init);
     Method m = class_getClassMethod(objc_getClass("NSSharingService"), @selector(sharingServicesForItems:)); if (m) method_setImplementation(m, (IMP)services);
     m = class_getInstanceMethod(objc_getClass("NSSharingService"), @selector(performWithItems:)); if (m) old_perform = (void *)method_setImplementation(m, (IMP)perform);
 }

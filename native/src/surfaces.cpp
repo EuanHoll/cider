@@ -29,5 +29,7 @@ FileP surface_find(int pid, u32 id, FileP memory) {      // memory: also has to 
     std::lock_guard g(lock); auto i = surfaces.find(id); if (i == surfaces.end() || !(i->second.global && !memory || i->second.holders.count(pid)) || memory && memory->id != i->second.memory->id) return nullptr;
     return i->second.memory;
 }
+bool surface_held(int pid, u32 id) { std::lock_guard g(lock); return held(pid, id) != nullptr; }
+FileP surface_memory(u64 number) { std::lock_guard g(lock); auto n = numbers.find(number); if (n == numbers.end()) return nullptr; return surfaces[n->second].memory; }
 u32 surface_holders(int pid, u32 id, bool &global) { std::lock_guard g(lock); auto i = surfaces.find(id); if (i == surfaces.end()) return 0; global = i->second.global; return (u32)i->second.holders.size(); }
 void surfaces_forget(int pid) { std::lock_guard g(lock); for (auto i = surfaces.begin(); i != surfaces.end();) { auto next = std::next(i); if (i->second.holders.erase(pid) && i->second.holders.empty()) drop(i); i = next; } }

@@ -56,7 +56,7 @@ static bool openWebP(sow_picture *p, size_t n) {
 }
 static bool readWebP(struct frame *f, uint32_t *out) {
     WebPDecoderConfig c; if (!WebPInitDecoderConfig(&c)) return false;
-    c.output.colorspace = MODE_bgrA; c.output.is_external_memory = 1; c.options.use_threads = 1;
+    c.output.colorspace = MODE_bgrA; c.output.is_external_memory = 1; c.options.use_threads = (int64_t)f->f.width * f->f.height >= 1000000;
     c.output.u.RGBA = (WebPRGBABuffer){ (uint8_t *)out, f->f.width * 4, (size_t)f->f.width * f->f.height * 4 };
     if (WebPGetFeatures(f->data, f->length, &c.input) != VP8_STATUS_OK || c.input.width != f->f.width || c.input.height != f->f.height) return false;
     if (f->f.complete) return WebPDecode(f->data, f->length, &c) == VP8_STATUS_OK;
@@ -64,16 +64,17 @@ static bool readWebP(struct frame *f, uint32_t *out) {
     VP8StatusCode s = WebPIAppend(d, f->data, f->length); WebPIDelete(d); return s == VP8_STATUS_OK || s == VP8_STATUS_SUSPENDED;
 }
 
-// AVIF
+// AVIF. Threads of its own only for large pictures: starting and ending three took longer than decoding a small one, and a page's main thread, which decodes them, did little else while figma.com loaded.
+static int threadsFor(int64_t w, int64_t h) { return w * h >= 2000000 ? 4 : 1; }
 static bool openAVIF(sow_picture *p, size_t n) {
     if (n < 16 || memcmp(p->data + 4, "ftyp", 4)) return false;
     bool found = false; size_t box = be32(p->data);
     for (size_t i = 8; i + 4 <= n && i < box && !found; i += i == 8 ? 8 : 4) found = !memcmp(p->data + i, "avif", 4) || !memcmp(p->data + i, "avis", 4);
     if (!found) return false;
     p->info.kind = SOW_AVIF; avifDecoder *d = p->avif = avifDecoderCreate(); if (!d) return false;
-    d->strictFlags = AVIF_STRICT_DISABLED; d->maxThreads = 4; d->ignoreXMP = d->ignoreExif = AVIF_TRUE;
+    d->strictFlags = AVIF_STRICT_DISABLED; d->maxThreads = 1; d->ignoreXMP = d->ignoreExif = AVIF_TRUE;
     if (avifDecoderSetIOMemory(d, p->data, n) != AVIF_RESULT_OK || avifDecoderParse(d) != AVIF_RESULT_OK || !sane(d->image->width, d->image->height)) return true;
-    avifImage *m = d->image; p->info.width = m->width; p->info.height = m->height;
+    avifImage *m = d->image; d->maxThreads = threadsFor(m->width, m->height); p->info.width = m->width; p->info.height = m->height;
     // The file says "turn left n times, then mirror"; EXIF has a number for each combination.
     int turns = m->transformFlags & AVIF_TRANSFORM_IROT ? m->irot.angle & 3 : 0;
     p->info.orientation = m->transformFlags & AVIF_TRANSFORM_IMIR ? (m->imir.axis ? (int[]){ 2, 5, 4, 7 } : (int[]){ 4, 7, 2, 5 })[turns] : (int[]){ 1, 8, 3, 6 }[turns];
@@ -90,7 +91,7 @@ static bool readAVIF(sow_picture *p, int index, uint32_t *out) {
     if (avifDecoderNthImage(p->avif, index) != AVIF_RESULT_OK) return false;
     avifRGBImage rgb; avifRGBImageSetDefaults(&rgb, p->avif->image);
     if (rgb.width != p->info.width || rgb.height != p->info.height) return false;
-    rgb.format = AVIF_RGB_FORMAT_BGRA; rgb.depth = 8; rgb.alphaPremultiplied = AVIF_TRUE; rgb.maxThreads = 4;
+    rgb.format = AVIF_RGB_FORMAT_BGRA; rgb.depth = 8; rgb.alphaPremultiplied = AVIF_TRUE; rgb.maxThreads = threadsFor(rgb.width, rgb.height);
     rgb.pixels = (uint8_t *)out; rgb.rowBytes = rgb.width * 4; return avifImageYUVToRGB(p->avif->image, &rgb) == AVIF_RESULT_OK;
 }
 

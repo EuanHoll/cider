@@ -8,17 +8,21 @@
 #import <QuartzCore/QuartzCore.h>
 #include <mach/mach.h>
 #include <pthread.h>
+#include <dlfcn.h>
 
 struct place { int32_t x, y; float low, high; };        // CARemoteFrameGeometry
 #define BOTH(at, size) (0x40000000 | (size) << 16 | ((at) & 0xffff))
 #define SIZED(v) (((v) & 0xc0000000) == 0x40000000)
 
+// How many surfaces each side remembers. A film has five or six in turn, and a page can be a wall of films: with too few, every picture was mapped anew (a fifth of what Safari did for eight films).
+#define KNOWN 160
+
 // ---- the sender ----
-static struct { uint32_t id; mach_port_t port; double used; } ports[24];        // main thread only. A surface keeps its port, so that Safari recognizes it
+static struct { uint32_t id; mach_port_t port; double used; } ports[KNOWN];        // main thread only. A surface keeps its port, so that Safari recognizes it
 static mach_port_t portOf(IOSurfaceRef s) {
     uint32_t id = IOSurfaceGetID(s); double now = CACurrentMediaTime(); int to = 0;
-    for (int i = 0; i < 24; i++) { if (ports[i].port && ports[i].id == id) { ports[i].used = now; return ports[i].port; } if (ports[i].used < ports[to].used) to = i; }
-    for (int i = 0; i < 24; i++) if (ports[i].port && (i == to || now - ports[i].used > 2)) { mach_port_deallocate(mach_task_self(), ports[i].port); ports[i].port = 0; ports[i].used = 0; }
+    for (int i = 0; i < KNOWN; i++) { if (ports[i].port && ports[i].id == id) { ports[i].used = now; return ports[i].port; } if (ports[i].used < ports[to].used) to = i; }
+    for (int i = 0; i < KNOWN; i++) if (ports[i].port && (i == to || now - ports[i].used > 2)) { mach_port_deallocate(mach_task_self(), ports[i].port); ports[i].port = 0; ports[i].used = 0; }
     mach_port_t p = IOSurfaceCreateMachPort(s); if (p) ports[to].id = id, ports[to].port = p, ports[to].used = now; return p;
 }
 // The one picture of a tree, or nil if anything else would be seen of it. `ground`: a layer that has a background, which the picture must cover.
@@ -59,23 +63,35 @@ static id contents(CALayer *self, SEL s, CGRect *r) {
     *r = CGRectMake(got.x - o.x, (self.contentsAreFlipped ? got.low + got.high - (got.y + down) : got.y) - o.y, across, down); return c;
 }
 // Darling remembers two surfaces of a context; a film has a few more in turn, and opening one maps its memory. The right that comes with it keeps the name.
-static struct { mach_port_t port; IOSurfaceRef s; double used; } open_[24]; static BOOL sweeping; static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { mach_port_t port; IOSurfaceRef s; double used; } open_[KNOWN]; static BOOL sweeping; static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static void sweep(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), ^{
-        int left = 0; pthread_mutex_lock(&lock); for (int i = 0; i < 24; i++) if (open_[i].s) { if (CACurrentMediaTime() - open_[i].used > 2) { CFRelease(open_[i].s); mach_port_deallocate(mach_task_self(), open_[i].port); open_[i].s = NULL; open_[i].used = 0; } else left++; }
+        int left = 0; pthread_mutex_lock(&lock); for (int i = 0; i < KNOWN; i++) if (open_[i].s) { if (CACurrentMediaTime() - open_[i].used > 2) { CFRelease(open_[i].s); mach_port_deallocate(mach_task_self(), open_[i].port); open_[i].s = NULL; open_[i].used = 0; } else left++; }
         sweeping = left > 0; pthread_mutex_unlock(&lock); if (left) sweep();
     });
 }
 static IOSurfaceRef lookup(mach_port_t p) {
     if (!old_got || ![NSThread isMainThread]) return IOSurfaceLookupFromMachPort(p); double now = CACurrentMediaTime(); int to = -1; IOSurfaceRef s = NULL; pthread_mutex_lock(&lock);
-    for (int i = 0; i < 24 && !s; i++) if (open_[i].s) { if (open_[i].port == p) { open_[i].used = now; s = (IOSurfaceRef)CFRetain(open_[i].s); } } else to = i;
+    for (int i = 0; i < KNOWN && !s; i++) if (open_[i].s) { if (open_[i].port == p) { open_[i].used = now; s = (IOSurfaceRef)CFRetain(open_[i].s); } } else to = i;
     if (!s && (s = IOSurfaceLookupFromMachPort(p)) && to >= 0 && !mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_SEND, 1)) { open_[to].port = p; open_[to].s = (IOSurfaceRef)CFRetain(s); open_[to].used = now; if (!sweeping) { sweeping = YES; sweep(); } }
     pthread_mutex_unlock(&lock); return s;
 }
 __attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } i_lookup = { (const void *)lookup, (const void *)IOSurfaceLookupFromMachPort };
 
+// A layer that showed a surface and is then given an ordinary picture, as a page's is while it opens, kept the surface: OpenGL on a Mac leaves a texture that was
+// filled from a surface to that surface, whatever is put into it later, Darling's does the same, and its renderer uses a layer's texture again. So nothing new
+// was seen of the page until its window changed its size. The layer gets a new texture then. Only the renderer asks for contents this way, with its context current.
+@interface CALayer (SOWTexture) - (id)_textureContents; - (void)_setTextureContents:(id)c; - (NSNumber *)_textureId; - (void)_setTextureId:(NSNumber *)n; @end
+static id (*old_drawn)(id, SEL, CGRect *); static void (*delete)(int, const unsigned *), (*generate)(int, unsigned *);
+static id drawn(CALayer *self, SEL s, CGRect *r) {
+    id c = old_drawn(self, s, r), had = c ? self._textureContents : nil; if (!had || had == c || CFGetTypeID((CFTypeRef)had) != IOSurfaceGetTypeID() || CFGetTypeID((CFTypeRef)c) == IOSurfaceGetTypeID()) return c;
+    unsigned name = self._textureId.unsignedIntValue; if (!name || !delete || !generate) return c;
+    delete(1, &name); name = 0; generate(1, &name); [self _setTextureId:name ? @(name) : nil]; [self _setTextureContents:nil]; return c;
+}
+
 static void *swap(Class c, const char *name, void *by) { Method m = class_getInstanceMethod(c, sel_getUid(name)); return m ? (void *)method_setImplementation(m, (IMP)by) : NULL; }
 __attribute__((constructor)) static void begin(void) {
+    void *gl = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_LAZY | RTLD_NOLOAD); if (gl) delete = dlsym(gl, "glDeleteTextures"), generate = dlsym(gl, "glGenTextures"); old_drawn = swap([CALayer class], "_contentsForRendering:", drawn);
     Class c = objc_getClass("CARemoteLayerContext"), h = objc_getClass("CALayerHostConnection"), l = objc_getClass("CALayerHost"); if (!c || !h || !l || getenv("SOW_DRAW_FILMS")) return;
     if (getenv("SOW_SERVICE")) { if (!(layerPlace = class_getInstanceVariable(c, "_layer"))) return; old_port = swap(c, "currentSurfacePort", port); old_place = swap(c, "currentGeometry", place); old_render = swap(c, "render", render); return; }
     old_got = swap(h, "geometry", gotPlace); old_contents = swap(l, "_contentsForRendering:", contents);

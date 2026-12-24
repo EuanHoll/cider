@@ -3,7 +3,9 @@
 // graphics chips. So it is always zero here.
 #import "sow.h"
 #include "webglblocks.h"
+#include "webglstore.h"
 #include <dlfcn.h>
+#include <pthread.h>
 #import <OpenGL/OpenGL.h>
 #import <IOSurface/IOSurfaceRef.h>
 static id (*old_library)(id, SEL, NSString *, id, NSError **);
@@ -36,7 +38,8 @@ static NSString *blocks(NSString *source) {
         [t replaceOccurrencesOfString:k[0] withString:k[1] options:0 range:NSMakeRange(0, t.length)];
     return [[source substringToIndex:NSMaxRange(end)] stringByAppendingString:t];
 }
-static id library(id self, SEL s, NSString *source, id options, NSError **e) {
+@interface NSObject (SOWOptions) - (NSDictionary *)preprocessorMacros; @end
+static id translated(id self, SEL s, NSString *source, id options, NSError **e) {
     source = blocks(separate(source));
     NSRange r = [source rangeOfString:@"[[barycentric_coord"];
     if (r.length) {
@@ -70,7 +73,44 @@ static id library(id self, SEL s, NSString *source, id options, NSError **e) {
         }
         [t insertString:own atIndex:r.location]; source = t;
     }
-    NSError *why = nil; id made = old_library(self, s, source, options, &why); if (!made) fprintf(stderr, "[compat] WebGL shader: %s\n", why.localizedDescription.UTF8String); if (e) *e = why; if (!made && getenv("CIDER_SHADERS")) fprintf(stderr, "[SHD\n%s\nSHD]\n", source.UTF8String); return made;
+    // What a shader writes for a picture that is not there (only the stencil is drawn, or the picture is switched off): Apple's compiler passes over the mark, this one refused the shader and Figma's files stayed white. Such a colour gets a place where no picture is.
+    if ([source containsString:@"[[__unassigned_output__]]"]) {
+        NSMutableString *t = [[source mutableCopy] autorelease];
+        for (int i = 7; i >= 0; i--) { NSString *place = [NSString stringWithFormat:@"[[color(%d)]]", i]; if ([t containsString:place]) continue; NSRange next = [t rangeOfString:@"[[__unassigned_output__]]"]; if (!next.length) break; [t replaceCharactersInRange:next withString:place]; }
+        source = t;
+    }
+    NSDictionary *words = [options preprocessorMacros]; NSMutableString *given = [NSMutableString string]; for (NSString *k in [words.allKeys sortedArrayUsingSelector:@selector(compare:)]) [given appendFormat:@"%@=%@\n", k, words[k]];
+    SOWShaderWords(given.UTF8String); NSError *why = nil; id made = old_library(self, s, source, options, &why); SOWShaderWords(NULL); if (!made) fprintf(stderr, "[compat] WebGL shader: %s\n", why.localizedDescription.UTF8String); if (e) *e = why; if (!made && (getenv("CIDER_SHADERS") || SOWOldWay("print-shaders"))) fprintf(stderr, "[SHD\n%s\nSHD]\n", source.UTF8String); return made;
+}
+// ANGLE has its shaders made one after another on the thread that draws, when the page links its programs: a drawing program links a hundred before its first picture, and needs
+// ten of them for that. On a busy PC it took longer than the 15 seconds that WebKit waits for an answer, and the page lost its picture for good. So a program gets its shaders at once
+// as one that is still being made, by several threads; whoever wants to draw with it waits for that one only, or makes it if none has begun to.
+@interface SOWLaterLibrary : NSObject { @public id device, options, made; NSString *source, *name; NSError *why; int state; pthread_mutex_t lock; pthread_cond_t done; } @end   // state: 1 is being made, 2 is there
+@interface NSObject (SOWLibrary) - (id)newFunctionWithName:(NSString *)n; - (id)newFunctionWithName:(NSString *)n constantValues:(id)v error:(NSError **)e; - (void)setLabel:(NSString *)l; @end
+@implementation SOWLaterLibrary
+- (id)made:(BOOL)wait {
+    pthread_mutex_lock(&lock); BOOL mine = !state; if (mine) state = 1; else while (wait && state < 2) pthread_cond_wait(&done, &lock); pthread_mutex_unlock(&lock); if (!mine) return made;
+    @autoreleasepool { NSError *e = nil; made = translated(device, sel_getUid("newLibraryWithSource:options:error:"), source, options, &e); why = [e retain]; }
+    pthread_mutex_lock(&lock); if (name) [made setLabel:name]; state = 2; pthread_cond_broadcast(&done); pthread_mutex_unlock(&lock); [source release]; source = nil; [options release]; options = nil; return made;
+}
+- (void)dealloc { [device release]; [options release]; [made release]; [source release]; [name release]; [why release]; pthread_mutex_destroy(&lock); pthread_cond_destroy(&done); [super dealloc]; }
+- (id)device { return device; }
+- (NSString *)label { return name; }
+- (void)setLabel:(NSString *)l { pthread_mutex_lock(&lock); [name autorelease]; name = [l copy]; BOOL there = state == 2; pthread_mutex_unlock(&lock); if (there) [made setLabel:l]; }
+- (id)newFunctionWithName:(NSString *)n { return [[self made:YES] newFunctionWithName:n]; }
+- (id)newFunctionWithName:(NSString *)n constantValues:(id)v error:(NSError **)e { id l = [self made:YES]; if (!l) { if (e) *e = why; return nil; } return [l newFunctionWithName:n constantValues:v error:e]; }
+- (NSArray *)functionNames { return [[self made:YES] functionNames] ?: @[]; }
+- (id)forwardingTargetForSelector:(SEL)s { return [self made:YES]; }
+- (BOOL)respondsToSelector:(SEL)s { return [super respondsToSelector:s] || [objc_getClass("MTLLibraryInternal") instancesRespondToSelector:s]; }
+- (BOOL)conformsToProtocol:(Protocol *)p { return [super conformsToProtocol:p] || [objc_getClass("MTLLibraryInternal") conformsToProtocol:p]; }
+@end
+static id library(id self, SEL s, NSString *source, id options, NSError **e) {
+    static BOOL at_once; static int most, busy; static NSMutableArray *asked; static dispatch_once_t once; dispatch_once(&once, ^{ at_once = SOWOldWay("shaders-at-once"); asked = [NSMutableArray new]; most = MAX(2, MIN(8, (int)[NSProcessInfo processInfo].activeProcessorCount / 2)); });
+    if (at_once || ![source containsString:@"ANGLE_"]) return translated(self, s, source, options, e);
+    SOWLaterLibrary *l = [SOWLaterLibrary new]; pthread_mutex_init(&l->lock, NULL); pthread_cond_init(&l->done, NULL); l->device = [self retain]; l->options = [options retain]; l->source = [source copy]; if (e) *e = nil; BOOL more;
+    @synchronized (asked) { [asked addObject:l]; more = busy < most; busy += more; }
+    if (more) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ for (;;) { SOWLaterLibrary *n; @synchronized (asked) { if (!asked.count) { busy--; return; } n = [asked[0] retain]; [asked removeObjectAtIndex:0]; } [n made:NO]; [n release]; } });
+    return l;
 }
 // The last step of a frame copies ANGLE's picture into the one the page shows, with a shader that comes precompiled. Its arguments depend on constants
 // that are worked out from other constants; Darling's translation loses the picture there. This is the same in source form, for an ordinary picture and for one with
@@ -157,6 +197,12 @@ __attribute__((used, section("__DATA,__interpose"))) static struct { const void 
 #define REPLACE(class, name, new, old) { Method m = class_getInstanceMethod(objc_getClass(class), sel_getUid(name)); if (m) old = (void *)method_setImplementation(m, (IMP)new); else fprintf(stderr, "[compat] WebGL: no %s\n", name); }
 __attribute__((constructor)) static void start(void) {
     if (!strstr(getprogname(), "WebKit") || !objc_getClass("MTLDeviceInternal")) return;
+    // Finished shaders are kept on disk (webglstore.m). Darling's own two stores lay in a folder whose name was rubbish and another one each time, so nothing was ever found again. The one for precompiled shaders gets a place that stays; the
+    // one for the graphics driver is off: it wrote all its megabytes anew after every new shader (a fifth of the time while one of Figma's files opened), and the driver keeps such a store itself.
+    if (!SOWOldWay("shaders")) {
+        NSString *kept = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/com.apple.WebKit.GPU"]; SOWShaderFolder([kept stringByAppendingPathComponent:@"Sources"]);
+        setenv("INDIUM_TRANSLATION_CACHE_DIR", [kept stringByAppendingPathComponent:@"Shaders"].fileSystemRepresentation, 0); setenv("INDIUM_PIPELINE_CACHE_DIR", "off", 0);
+    }
     Method n = class_getInstanceMethod(objc_getClass("MTLDeviceInternal"), sel_getUid("registryID")); if (n) method_setImplementation(n, (IMP)nobody);
     REPLACE("MTLDeviceInternal", "newLibraryWithSource:options:error:", library, old_library)
     REPLACE("MTLFunctionConstantValues", "setConstantValue:type:withName:", named, old_named) REPLACE("MTLFunctionConstantValues", "setConstantValue:type:atIndex:", indexed, old_indexed)

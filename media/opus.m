@@ -1,12 +1,13 @@
 // Opus sound: Darling's AudioConverter decodes it (with FFmpeg), but nothing says so. WebKit asks for a decoder component and for the
 // format behind a header; without answers it drops the sound of every WebM file and calls the type unsupported.
 #import "media.h"
-#include <AudioToolbox/AudioToolbox.h>
+#include "microphone.h"
 
 static struct { int unused; } decoder;
 static BOOL opus(const AudioStreamBasicDescription *f) { return f && f->mFormatID == kAudioFormatOpus; }
 GIVE(AudioComponent, AudioComponentFindNext, (AudioComponent after, const AudioComponentDescription *d)) {
     if (d && d->componentType == 'adec' && d->componentSubType == kAudioFormatOpus) return after ? NULL : (AudioComponent)&decoder;
+    AudioComponent microphone = SOWMicrophoneComponent(d); if (microphone) return after ? NULL : microphone;
     return AudioComponentFindNext(after, d);
 }
 // From an "OpusHead" header: the output is always 48 kHz. How long a packet is stands in the packet itself, so frames per packet stay open.

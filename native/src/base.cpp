@@ -111,6 +111,7 @@ int signal_take(Thread *t, u64 mask) {
 }
 
 bool wait_wake(Thread *t, i64 ns) {
+    if (profile_waits && ns) profile_wait(t, t->futex_addr ? 1 : 2);
     if (ns < 0) { WaitForSingleObject(t->wake, INFINITE); return true; }
     if (ns == 0) return WaitForSingleObject(t->wake, 0) == WAIT_OBJECT_0;
     HANDLE &timer = wait_timer; if (!timer) timer = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);

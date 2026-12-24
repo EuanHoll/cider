@@ -41,8 +41,33 @@ static NSToolTipTag add(NSView *self, SEL s, NSRect r, id owner, void *data) {
     if (w && [self isKindOfClass:objc_getClass("WKWebView")] && NSPointInRect([self convertPoint:w.mouseLocationOutsideOfEventStream fromView:nil], self.visibleRect)) dispatch_async(dispatch_get_main_queue(), ^{ if (w.visible) [w platformWindowSetCursorEvent:nil]; });
     return tag;
 }
+// A press, a key or the wheel ends a tool tip, or the wait for one, until the pointer has been elsewhere.
+void SOWEndToolTip(void) {
+    Class c = objc_getClass("NSToolTipWindow"); NSToolTipWindow *w = [c respondsToSelector:@selector(_existingSharedToolTipWindow)] ? [c performSelector:@selector(_existingSharedToolTipWindow)] : nil; if (!w) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:w selector:@selector(orderFront:) object:nil]; if (w.visible) [w orderOut:nil];
+}
 __attribute__((constructor)) static void start(void) { Method m = class_getInstanceMethod(objc_getClass("NSToolTipWindow"), @selector(orderFront:)); if (m && class_getInstanceMethod(objc_getClass("NSWindow"), @selector(orderFront:)) != m) old_front = (void *)method_setImplementation(m, (IMP)front);
     m = class_getInstanceMethod(NSView.class, @selector(addToolTipRect:owner:userData:)); if (m) old_add = (void *)method_setImplementation(m, (IMP)add);
+}
+
+// A view's tool tip is for all of it, whatever its size becomes: Darling kept the size it had when the text was set, for the downloads button that was none.
+// The parts of a segmented control (back and forward) have texts of their own, which it only kept.
+@interface NSTrackingArea (SOWRect) - (BOOL)_isToolTip; - (void)_setRect:(NSRect)r; @end
+static void (*old_tip)(NSView *, SEL, NSString *);
+static void tip(NSView *self, SEL s, NSString *t) {
+    old_tip(self, s, t); for (NSTrackingArea *a in self.trackingAreas) if (a._isToolTip) [a _setRect:NSMakeRect(-1e5, -1e5, 2e5, 2e5)];
+}
+static void parts(NSSegmentedControl *c) {
+    NSInteger n = c.segmentCount; if (n < 1) return; BOOL any = NO; for (NSInteger i = 0; i < n && !any; i++) any = [c toolTipForSegment:i].length > 0; if (!any) return;
+    [c removeAllToolTips]; CGFloat fixed = 0, x = 0; int open = 0; for (NSInteger i = 0; i < n; i++) { CGFloat w = [c widthForSegment:i]; if (w > 0) fixed += w; else open++; } CGFloat all = c.bounds.size.width, rest = open ? MAX(0, all - fixed) / open : 0, k = !open && fixed > 0 ? all / fixed : 1;
+    for (NSInteger i = 0; i < n; i++) { CGFloat w = [c widthForSegment:i]; w = w > 0 ? w * k : rest; NSString *t = [c toolTipForSegment:i]; if (t.length) [c addToolTipRect:NSMakeRect(x, 0, w, c.bounds.size.height) owner:t userData:NULL]; x += w; }
+}
+static void (*old_part)(NSSegmentedControl *, SEL, NSString *, NSInteger); static void part(NSSegmentedControl *self, SEL s, NSString *t, NSInteger i) { old_part(self, s, t, i); parts(self); }
+static void (*old_sized)(NSSegmentedControl *, SEL, NSSize); static void sized(NSSegmentedControl *self, SEL s, NSSize n) { BOOL new = !NSEqualSizes(n, self.frame.size); old_sized(self, s, n); if (new) parts(self); }
+__attribute__((constructor)) static void startTips(void) {
+    Method m = class_getInstanceMethod(NSView.class, @selector(setToolTip:)); if (m) old_tip = (void *)method_setImplementation(m, (IMP)tip);
+    Class c = NSSegmentedControl.class; m = class_getInstanceMethod(c, @selector(setToolTip:forSegment:)); if (!m) return; old_part = (void *)method_setImplementation(m, (IMP)part);
+    m = class_getInstanceMethod(c, @selector(setFrameSize:)); old_sized = (void *)method_getImplementation(m); if (!class_addMethod(c, @selector(setFrameSize:), (IMP)sized, method_getTypeEncoding(m))) method_setImplementation(m, (IMP)sized);
 }
 
 // The card with a tab's picture and name, below the tab where the pointer rests: its glass has round corners, and the window behind them showed as a square

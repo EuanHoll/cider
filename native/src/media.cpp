@@ -9,17 +9,21 @@
 #include <mftransform.h>
 #include <codecapi.h>
 #include <wincodec.h>
+#include <d3d11_4.h>
 #include <wrl/client.h>
 #pragma comment(lib, "mfplat")
 #pragma comment(lib, "mfuuid")
 #pragma comment(lib, "ole32")
 #pragma comment(lib, "windowscodecs")
+#pragma comment(lib, "d3d11")
 using Microsoft::WRL::ComPtr;
 
 namespace {
 const GUID HEVC = {0x43564548, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}};       // MFVideoFormat_HEVC
 struct Decoder {
-    bool video; ComPtr<IMFTransform> t; MFT_OUTPUT_STREAM_INFO info{}; ComPtr<IMFSample> own; ComPtr<IMFMediaBuffer> shown;
+    // card: the graphics card decodes; copy: its picture in memory, open: by whom it can be read just now
+    bool video; int codec = 0; ComPtr<IMFMediaType> in; bool card = false; ComPtr<ID3D11Texture2D> copy; ComPtr<ID3D11DeviceContext> open;
+    ComPtr<IMFTransform> t; MFT_OUTPUT_STREAM_INFO info{}; ComPtr<IMFSample> own; ComPtr<IMFMediaBuffer> shown;
     int deep = 0; bool ended = false, input = false; std::vector<u8> eight;                  // deep: 10 bits, brought down to 8 here
     int width = 0, height = 0, stride = 0, left = 0, top = 0, lines = 0, matrix = 1, full = 0, rate = 0, channels = 0, bits = 32;
 };
@@ -47,6 +51,23 @@ bool has(int codec) {
     static std::once_flag once[4]; static bool known[4]; std::call_once(once[codec], [&] { known[codec] = find(codec) != nullptr; }); return known[codec];
 }
 
+// Films are decoded by the graphics card, whose part for that has nothing else to do; only the smallest are not worth the way there and back. A wall of eight films of
+// 640x800 cost the GPU process half as much as with Windows' decoder on the processor (55 % of one, not 105). CIDER_CARD_FILMS=pixels: above which size, to compare.
+// Windows' decoder on the processor has to give every picture at once here (see
+// open()), which leaves most of its threads without work: 1920x1080 with 60 pictures a second was more than it could do beside anything else, and a site that sees
+// pictures dropped sends a smaller film. CIDER_SOFTWARE_FILMS=1: without the card, to compare.
+struct Card { ComPtr<ID3D11Device> device; ComPtr<ID3D11DeviceContext> context; ComPtr<IMFDXGIDeviceManager> manager; };
+std::mutex card_lock; Card the_card; int card_tries = 0;
+Card card() {                                               // empty: there is none, or it was lost too often
+    std::lock_guard g(card_lock); if (the_card.device && SUCCEEDED(the_card.device->GetDeviceRemovedReason())) return the_card;
+    the_card = {}; if (card_tries++ > 2 || GetEnvironmentVariableW(L"CIDER_SOFTWARE_FILMS", 0, 0)) return the_card;
+    Card c; UINT token = 0; ComPtr<ID3D11Multithread> many; ComPtr<IDXGIDevice> first;
+    HRESULT r = D3D11CreateDevice(0, D3D_DRIVER_TYPE_HARDWARE, 0, D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, 0, 0, D3D11_SDK_VERSION, &c.device, 0, &c.context);
+    if (SUCCEEDED(r)) r = c.context.As(&many); if (SUCCEEDED(r)) { many->SetMultithreadProtected(TRUE); r = MFCreateDXGIDeviceManager(&token, &c.manager); } if (SUCCEEDED(r)) r = c.manager->ResetDevice(c.device.Get(), token);
+    if (SUCCEEDED(r) && SUCCEEDED(c.device.As(&first))) first->SetGPUThreadPriority(7);          // behind a game's work the copy to memory would wait
+    trace("      films by the graphics card: %lx\n", r); if (SUCCEEDED(r)) the_card = c; return the_card;
+}
+
 // Picks what comes out: NV12 (or its 10-bit form) for pictures, 32-bit float for sound; and learns its measures.
 bool choose_output(Decoder &d) {
     ComPtr<IMFMediaType> best; int score = 0;
@@ -57,7 +78,7 @@ bool choose_output(Decoder &d) {
         if (v > score) score = v, best = o;
     }
     if (!best || FAILED(d.t->SetOutputType(0, best.Get(), 0)) || FAILED(d.t->GetOutputStreamInfo(0, &d.info))) return false;
-    d.own.Reset(); ComPtr<IMFMediaType> o; if (FAILED(d.t->GetOutputCurrentType(0, &o))) o = best;
+    d.own.Reset(); d.copy.Reset(); ComPtr<IMFMediaType> o; if (FAILED(d.t->GetOutputCurrentType(0, &o))) o = best;
     if (d.video) {
         UINT32 w = 0, h = 0, v = 0; MFGetAttributeSize(o.Get(), MF_MT_FRAME_SIZE, &w, &h); d.deep = score == 1; d.width = w; d.height = d.lines = h; d.left = d.top = 0;
         d.stride = SUCCEEDED(o->GetUINT32(MF_MT_DEFAULT_STRIDE, &v)) && (int)v > 0 ? v : w << d.deep;
@@ -70,21 +91,32 @@ bool choose_output(Decoder &d) {
     return true;
 }
 
+// Makes the transform and begins; also in the middle of a film, when the graphics card was lost.
+bool begin(Decoder &d, bool by_card) {
+    d.t = find(d.codec); d.card = false; if (!d.t) return false; ComPtr<IMFAttributes> a;
+    if (d.video && SUCCEEDED(d.t->GetAttributes(&a))) {
+        // Without this it keeps up to 37 pictures back, and WebKit, which gives a few and then waits for the first, waits for ever.
+        a->SetUINT32(CODECAPI_AVLowLatencyMode, 1); UINT32 able = 0;
+        if (by_card && SUCCEEDED(a->GetUINT32(MF_SA_D3D11_AWARE, &able)) && able) if (Card c = card(); c.manager) d.card = SUCCEEDED(d.t->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)c.manager.Get()));
+        // On the processor it starts a thread for each of the PC's, and wakes them all for every picture, which for a small film costs more than the film. With a wall of films it was over a hundred threads.
+        if (!d.card && !GetEnvironmentVariableW(L"CIDER_MANY_WORKERS", 0, 0)) a->SetUINT32(CODECAPI_AVDecNumWorkerThreads, 1);
+    }
+    if (FAILED(d.t->SetInputType(0, d.in.Get(), 0)) || !choose_output(d)) return d.card && begin(d, false);
+    d.t->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0); d.t->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0); return true;
+}
 Decoder *open(const media_open &m) {
     if (!has(m.codec)) return nullptr;
-    auto d = std::make_unique<Decoder>(); d->video = m.codec != MEDIA_AAC; d->t = find(m.codec); ComPtr<IMFMediaType> in; if (!d->t || FAILED(MFCreateMediaType(&in))) return nullptr;
+    auto d = std::make_unique<Decoder>(); d->codec = m.codec; d->video = m.codec != MEDIA_AAC; if (FAILED(MFCreateMediaType(&d->in))) return nullptr; IMFMediaType *in = d->in.Get();
     in->SetGUID(MF_MT_MAJOR_TYPE, d->video ? MFMediaType_Video : MFMediaType_Audio); in->SetGUID(MF_MT_SUBTYPE, format_of(m.codec));
     if (d->video) {
-        if (m.width > 0 && m.height > 0) MFSetAttributeSize(in.Get(), MF_MT_FRAME_SIZE, m.width, m.height);
+        if (m.width > 0 && m.height > 0) MFSetAttributeSize(in, MF_MT_FRAME_SIZE, m.width, m.height);
         in->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_MixedInterlaceOrProgressive);
-        // Without this it keeps up to 37 pictures back, and WebKit, which gives a few and then waits for the first, waits for ever.
-        ComPtr<IMFAttributes> a; if (SUCCEEDED(d->t->GetAttributes(&a))) a->SetUINT32(CODECAPI_AVLowLatencyMode, 1);
     } else {                                                // HEAACWAVEINFO's end, then the AudioSpecificConfig
         std::vector<u8> u(12 + m.setup_size); u[2] = 0xfe; memcpy(u.data() + 12, m.setup, m.setup_size); in->SetBlob(MF_MT_USER_DATA, u.data(), (UINT32)u.size());
         in->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0); in->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, d->rate = m.rate); in->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, d->channels = m.channels);
     }
-    if (FAILED(d->t->SetInputType(0, in.Get(), 0)) || !choose_output(*d)) return nullptr;
-    d->t->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0); d->t->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0); return d.release();
+    static const i64 least = [] { wchar_t v[16]; return GetEnvironmentVariableW(L"CIDER_CARD_FILMS", v, 16) ? _wtoi64(v) : 100000; }();
+    return begin(*d, (i64)m.width * m.height > least) ? d.release() : nullptr;
 }
 
 i64 send(Decoder &d, const media_data &m) {
@@ -95,9 +127,20 @@ i64 send(Decoder &d, const media_data &m) {
     HRESULT r = d.t->ProcessInput(0, s.Get(), 0); return r == MF_E_NOTACCEPTING ? 1 : FAILED(r) ? -1 : 0;
 }
 
-void drop(Decoder &d) { if (d.shown) { d.shown->Unlock(); d.shown.Reset(); } }
+// A picture that lies in the card, brought to memory. The decoder's textures are often larger than the picture, and hold many of them.
+bool fetch(Decoder &d, IMFDXGIBuffer *b, BYTE *&p, DWORD &n) {
+    Card c = card(); ComPtr<ID3D11Texture2D> t; ComPtr<ID3D11Device> its; UINT which = 0; D3D11_TEXTURE2D_DESC w{}, have{}; D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(b->GetResource(IID_PPV_ARGS(&t))) || FAILED(b->GetSubresourceIndex(&which))) return false; t->GetDevice(&its); if (its != c.device) return false; t->GetDesc(&w);
+    if (d.copy) d.copy->GetDesc(&have);
+    if (have.Width != w.Width || have.Height != w.Height || have.Format != w.Format) {
+        d.copy.Reset(); w.ArraySize = w.MipLevels = 1; w.Usage = D3D11_USAGE_STAGING; w.BindFlags = w.MiscFlags = 0; w.CPUAccessFlags = D3D11_CPU_ACCESS_READ; if (FAILED(c.device->CreateTexture2D(&w, 0, &d.copy))) return false;
+    }
+    c.context->CopySubresourceRegion(d.copy.Get(), 0, 0, 0, 0, t.Get(), which, 0); if (FAILED(c.context->Map(d.copy.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+    d.open = c.context; p = (BYTE *)m.pData; d.stride = m.RowPitch; d.lines = w.Height; n = (DWORD)(m.RowPitch * w.Height * 3 / 2); return true;
+}
+void drop(Decoder &d) { if (d.open) { d.open->Unmap(d.copy.Get(), 0); d.open.Reset(); } if (d.shown) { d.shown->Unlock(); d.shown.Reset(); } }
 i64 receive(Decoder &d, media_frame &m) {
-    drop(d);
+    drop(d); auto lost = [&] { return d.card && begin(d, card_tries < 3) ? 0 : -1; };          // from the next whole picture on it goes on, with the card's new start or without it
     for (int tries = 0; tries < 8; tries++) {
         MFT_OUTPUT_DATA_BUFFER o{}; DWORD status = 0; ComPtr<IMFSample> s;
         if (!(d.info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES))) {
@@ -107,8 +150,10 @@ i64 receive(Decoder &d, media_frame &m) {
         HRESULT r = d.t->ProcessOutput(0, 1, &o, &status); s.Attach(o.pSample); if (o.pEvents) o.pEvents->Release();
         if (r == MF_E_TRANSFORM_NEED_MORE_INPUT) return d.ended ? 2 : 0;
         if (r == MF_E_TRANSFORM_STREAM_CHANGE || r == MF_E_TRANSFORM_TYPE_NOT_SET) { if (!choose_output(d)) return -1; continue; }
-        if (FAILED(r) || !s) return -1;
-        BYTE *p; DWORD n = 0; LONGLONG at = 0; if (FAILED(s->ConvertToContiguousBuffer(&d.shown)) || FAILED(d.shown->Lock(&p, 0, &n))) { d.shown.Reset(); return -1; }
+        if (FAILED(r) || !s) return lost();
+        BYTE *p; DWORD n = 0; LONGLONG at = 0; ComPtr<IMFMediaBuffer> one; ComPtr<IMFDXGIBuffer> there;
+        if (d.card && SUCCEEDED(s->GetBufferByIndex(0, &one)) && SUCCEEDED(one.As(&there))) { if (!fetch(d, there.Get(), p, n)) return lost(); }
+        else if (FAILED(s->ConvertToContiguousBuffer(&d.shown)) || FAILED(d.shown->Lock(&p, 0, &n))) { d.shown.Reset(); return -1; }
         s->GetSampleTime(&at); if (!n) { drop(d); continue; }
         if (d.video) {
             m.time = (at + (at < 0 ? -50 : 50)) / 100; m.width = d.width; m.height = d.height; m.matrix = d.matrix; m.full = d.full; m.stride = d.stride;
@@ -143,8 +188,15 @@ static bool picture(media_picture &p) {
     return SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA, one.Get(), &out)) && SUCCEEDED(out->CopyPixels(nullptr, w * 4, w * h * 4, (BYTE *)p.pixels));
 }
 
+// The card's start takes a quarter of a second, and a program learns of its first film only half of that before the pictures are due: the film began with a gap of 20.
+// So the program that shows films does it soon after its own start, when Safari's window is there.
+void media_ahead() { CloseHandle(CreateThread(0, 0, [](void *) -> DWORD { Sleep(2000); if (ready()) card(); return 0; }, 0, 0, 0)); }
+
+bool media_ready() { return ready(); }
 u64 media_call(u32 what, u64 argument) {
     if (what >= MEDIA_FILM_SEND && what <= MEDIA_FILM_ASK) return film_call(what, argument);
+    if (what >= MEDIA_ENCODES && what <= MEDIA_NV12_FROM) return encode_call(what, argument);
+    if (what >= CAPTURE_LIST && what <= CAPTURE_UNPICK) return capture_call(what, argument);
     Decoder *d = (Decoder *)argument;
     switch (what) {
     case MEDIA_HAS: return has((int)argument);

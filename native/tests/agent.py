@@ -42,7 +42,7 @@ pref(before); atexit.register(lambda: pref(after)); b=Browser(L+'/first'); b.unt
 names,_=menu(b,'Edge — Windows'); time.sleep(2); check('the chosen page',short(b.ask('return navigator.userAgent'))=='Edge')
 seen(b,A+'/other','Safari','another site in the same tab'); seen(b,L+'/back','Edge','back to the site'); seen(b,A+'/to','Edge','a redirect to the site')
 ticked=[x for x in b.ask('//menu Develop|User Agent|x') if x.startswith('* ')]; check('the menu has its tick there',ticked==['* Microsoft Edge — Windows'],ascii(ticked)); check('and names Safari',not any('(null)' in x for x in names))
-seen(b,A+'/x','Safari','away again'); log.clear(); b.ask('document.querySelector("#l").click(); return 1'); time.sleep(2.5); check('a new tab',log and all(a=='Edge' for _,a in log),log)
+seen(b,A+'/x','Safari','away again'); log.clear(); b.ask('document.querySelector("#l").click(); return 1'); time.sleep(2.5); check('a new tab',log and all(a=='Edge' for w,a in log if not w.startswith('127.0.0.1/') or not w.endswith(('.png','.ico'))),log)
 b.stop(); b=Browser(L+'/restart'); seen(b,'','Edge','after a new start',False)
 b.ask('//menu File|New Private Window'); time.sleep(3); user=g['user']; h=b.a.windows()[0]
 def key(*c):

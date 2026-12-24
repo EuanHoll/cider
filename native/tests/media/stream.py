@@ -21,7 +21,7 @@ def processes():
     for pid, ts in threads.items():
         h = w.HANDLE(k32.OpenProcess(0x1000 | 0x10, False, pid)); path = ctypes.create_unicode_buffer(400); n = w.DWORD(400)
         if not h: continue
-        if k32.QueryFullProcessImageNameW(h, 0, path, ctypes.byref(n)) and path.value.lower() == str(build / 'cider.exe').lower():
+        if k32.QueryFullProcessImageNameW(h, 0, path, ctypes.byref(n)) and path.value.lower() in (str(build / 'cider.exe').lower(), str(build / 'cidertest.exe').lower()):
             m = Memory(); m.cb = ctypes.sizeof(m); k32.K32GetProcessMemoryInfo(h, ctypes.byref(m), m.cb); c = w.DWORD(); k32.GetProcessHandleCount(h, ctypes.byref(c)); name = ''
             for t in ts:
                 th = w.HANDLE(k32.OpenThread(0x800, False, t)); s = ctypes.c_wchar_p()
@@ -52,8 +52,9 @@ class Browser:
                 try: r = json.loads(answer.read_text(encoding='utf8'))
                 except (ValueError, OSError): time.sleep(.05); continue
                 return r.get('value') if 'error' not in r else {'error': r['error']}
-            if self.a.p.poll() is not None: raise SystemExit('FAILED Safari ended')
+            if self.a.p.poll() is not None: time.sleep(.5); raise SystemExit(f'FAILED Safari ended with {self.a.p.returncode:#x}; its last words:\n' + '\n'.join(l[:300] for l in self.a.lines[-60:]))
             time.sleep(.03)
+        if os.environ.get('CIDER_STACKS') and seconds > 5: self.shot('no-answer'); import stacks; stacks.ask(''); time.sleep(5); os._exit('no answer; the stacks are in cider.log' and 9)      # CIDER_STACKS=1 (with CIDER_DUMP=0): where everybody is then
         return {'error': 'no answer'}
     def until(self, script, seconds=30):                # until the script answers something true
         end = time.time() + seconds; r = None

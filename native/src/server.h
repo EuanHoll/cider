@@ -18,6 +18,7 @@ struct Proc {
     std::vector<FileP> table;                           // its sockets; IoLock
     File children;                                      // reports when a child ends
     std::string path, args; u8 uuid[16] = {};
+    u32 box = BOX_NONE; std::atomic<bool> sealed{false}, film{false}; void *launchd = nullptr; std::wstring root; struct Grant { std::wstring path; bool write; }; std::mutex grants_lock; std::map<i64, Grant> grants;     // sandbox.cpp
     // how to start it
     std::string blob; std::vector<std::pair<Wire, FileP>> files; ProcP replaces; struct dtape_spawn_port_actions *ports = nullptr;
     ProcP self;                                         // while the kernel code may still name it
@@ -35,6 +36,15 @@ std::string get_text(Proc &p, u64 at, u64 n);
 i64 proc_call(Proc &p, u32 what, std::initializer_list<i64> a, u64 *out = nullptr, std::string *text = nullptr);    // Shared::Touch...
 FileP file_in(Proc &p, const Wire &w);
 Wire file_out(Proc &p, FileP f, int fd = -1);
+
+HANDLE take_handle(Proc &p, u64 h);                      // a copy of a handle of that process
+
+// sandbox.cpp
+u32 box_of(const std::string &program); bool box_start(Proc &c, const wchar_t *exe, HANDLE job, PROCESS_INFORMATION &pi); void box_refused(Proc &p, const char *what, const std::string &which);
+i64 box_file(Proc &p, const u64 *a, u64 *out); i64 box_net(Proc &p, const u64 *a); i64 box_film(Proc &p, const u64 *a, HANDLE job); void close_folders(const std::wstring &root); i64 box_copy(Proc &p, const u64 *a); i64 box_token(Proc &p, const u64 *a, u64 *out); std::string box_path(Proc &p, HANDLE h);
+void open_ahead(HANDLE h); void links_changed();          // files.cpp
+bool memory_known(u64 id, HANDLE section);               // mach.cpp: whether that is the object of that number
+bool read_link(HANDLE h, std::string &target); bool box_message(Proc &p, bool to_launchd, u8 *body, size_t n, int id); void mach_seal(Proc &p);      // may it send this?
 
 // mach.cpp
 void mach_init();
@@ -54,4 +64,4 @@ void mach_proc_event(int pid, u32 what, i64 data);
 
 // surfaces.cpp: IOSurfaces
 int surface_retain(int pid, FileP memory, u32 hint, bool global, u32 &id); int surface_release(int pid, u32 id);
-FileP surface_find(int pid, u32 id, FileP memory = nullptr); u32 surface_holders(int pid, u32 id, bool &global); void surfaces_forget(int pid);
+bool surface_held(int pid, u32 id); FileP surface_memory(u64 number); FileP surface_find(int pid, u32 id, FileP memory = nullptr); u32 surface_holders(int pid, u32 id, bool &global); void surfaces_forget(int pid);

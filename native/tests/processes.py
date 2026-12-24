@@ -26,6 +26,19 @@ def processes(instance):
         out += [[pid, names.get(pid, p.exe), m.private >> 20, m.private_working >> 20, n.value, p.threads, (t[2] + t[3]) / 1e7]]
     for x in h.values(): k.CloseHandle(x)
     return out
+def switches(pids):
+    """how often a thread of these processes has begun to run so far; how long all of the PC's processors have been busy and idle, in seconds"""
+    size = 4 << 20
+    while True:
+        b = c.create_string_buffer(size); n = c.c_uint32()
+        if nt.NtQuerySystemInformation(5, b, size, c.byref(n)) == 0: break
+        size *= 2
+    at = total = 0; m = memoryview(b); u32 = lambda o: int.from_bytes(m[o:o + 4], 'little')
+    while True:
+        if u32(at + 0x50) in pids: total += sum(u32(at + 0x100 + i * 0x50 + 0x40) for i in range(u32(at + 4)))
+        if not u32(at): break
+        at += u32(at)
+    t = (c.c_uint64 * 3)(); k.GetSystemTimes(*(c.byref(t, 8 * i) for i in range(3))); return total, (t[1] + t[2] - t[0]) / 1e7, t[0] / 1e7
 if __name__ == '__main__':
     t = processes(sys.argv[1]); print(f'{len(t)} processes, private {sum(p[2] for p in t)} MB, of that in RAM {sum(p[3] for p in t)} MB, cpu {sum(p[6] for p in t):.1f} s')
     if '--each' in sys.argv: print('\n'.join(f'{p[0]:6} {p[1][:44]:44} {p[2]:5} MB  in RAM {p[3]:5} MB  handles {p[4]:5}  threads {p[5]:3}  cpu {p[6]:.1f} s' for p in sorted(t, key=lambda p: -p[2])))

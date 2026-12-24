@@ -64,9 +64,12 @@ extern "C" u64 peek(const u64 *);                       // 0 where there is no m
 extern "C" const u64 peek_at;
 u64 call_mac(u64 fn, u64 a = 0, u64 b = 0, u64 c = 0, u64 d = 0);
 u64 elf_calls_table();
-void gl_ahead(); u64 gl_call(u64 what, const u64 *arguments, u64 n);      // gl.cpp: OpenGL, see gl/gl.h
+void gl_ahead(); void media_ahead(); u64 gl_call(u64 what, const u64 *arguments, u64 n);      // gl.cpp: OpenGL, see gl/gl.h
 u64 picture_due(double seconds);                         // gl.cpp: for the next picture of this thread, see WIN_DUE
+i64 box_call(u32 what, const u64 *a);                    // files.cpp: sandbox extensions, see compat/sandbox.m
 u64 window_call(u32 op, u64 arguments);                 // window.cpp: Mac windows, see window.h
+bool media_ready(); u64 encode_call(u32 what, u64 argument);     // encode.cpp: Windows' encoders, for calls and recordings
+u64 capture_call(u32 what, u64 argument);               // capture.cpp: cameras and microphones
 u64 media_call(u32 what, u64 argument);                 // media.cpp: Windows' decoders, see media/media.h
 u64 film_call(u32 what, u64 argument);                  // film.cpp: protected films, see media/film.h
 u64 library_open(const char *name), library_find(u64 library, const char *name), library_call(Thread *t, u32 n, const u64 *a); void library_interrupt(Thread *t);      // libraries.cpp: Vulkan and LLVM for Darling's Metal
@@ -118,6 +121,7 @@ struct File {
     std::vector<std::pair<struct Proc *, int>> holders; // the processes that have it, and its number there
     std::atomic<u32> *remote = nullptr;                 // in a process: the socket is number `id` at the server, and this is what it is ready for
     std::function<void(Thread *, const u8 *, size_t)> on_message; std::function<void()> on_close;    // a socket whose other end is our own code
+    std::function<i64(void *, u64)> look;               // asked before a read that does not wait: the message, an errno, or 0 for an ordinary read
     u32 ready = 0, news = 0; int error = 0; bool connecting = false, ended = false; i64 receive_timeout = 0, send_timeout = 0; HANDLE event = 0, wait = 0;    // inet.cpp
     u64 size = 0; HANDLE section = 0; u64 id = 0;       // memfd; `id` tells shared memory objects apart
     ~File();
@@ -138,9 +142,10 @@ std::string from_windows(std::wstring w);                // the Mac path of a fi
 void note(i64 id, HICON icon, const char *title, const char *text, bool background); void note_clicked(i64 id);      // notes.cpp, window.cpp
 i64 place(double *to, bool again, bool background);         // place.cpp
 i64 read_text(const struct win_read &);                  // reading.cpp
+i64 passkeys_able(); i64 passkey(HWND owner, i64 number, struct win_passkey &q, bool background); void passkey_cancel(i64 number);      // passkeys.cpp
 struct win_files; i64 files_dialog(HWND owner, const win_files &f, bool background); i64 files_answer(i64 id, char *to, i64 room);         // dialogs.cpp
 FileP text_file(const std::string &path, const std::string &text); FileP proc_open(const std::string &path); std::string proc_exe(int pid);      // proc.cpp
-FileP std_file(DWORD which); FileP memory_object(u64 size); std::string cwd_get(); int cwd_set(const std::string &path); int umask_set(int mask);
+FileP std_file(DWORD which); FileP memory_object(u64 size); FileP memory_file(const char *name); std::string cwd_get(); int cwd_set(const std::string &path); int umask_set(int mask);
 std::string user_name();
 std::string wide_to_utf8(const std::wstring &w);
 std::wstring utf8_to_wide(const std::string &s);
@@ -208,7 +213,7 @@ extern std::string exe_path;
 void host_backtrace(); void host_backtrace(CONTEXT c); bool readable(u64 a);
 std::vector<std::string> instance_env(); void instance_prepare();      // instance.cpp
 extern bool instance; int instance_stop();                                   // --instance: join a system that is up, or start it
-void profile_init(); void profile_frame(int top, int bottom); void profile_film(u64 window, const u32 *bits, int width, int height, const int (&sizes)[6]); extern std::string program_name;     // profile.cpp
+void profile_init(); extern bool profile_waits; void profile_wait(Thread *t, u64 why); void profile_frame(int top, int bottom); void profile_film(u64 window, const u32 *bits, int width, int height, const int (&sizes)[6]); extern std::string program_name;     // profile.cpp
 extern int trace_level;                                 // CIDER_TRACE=1: calls, 2: more
 void trace(const char *fmt, ...);
 [[noreturn]] void die(const char *fmt, ...);

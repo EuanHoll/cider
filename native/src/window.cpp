@@ -30,7 +30,7 @@ struct Win {
     HWND h; int style = 0; win_rect frame{}; double scale = 1; RECT px{};          // px: the client area on the screen, which `frame` stands for
     double limits[4]{}, alpha = 1, bar = 0; win_rect buttons[3]{};
     HDC dc = 0; HBITMAP bitmap = 0; u32 *bits = nullptr; int width = 0, height = 0;    // what the window shows
-    bool wanted = false, want_focus = false, setting = false, quiet = false, minimized = false, full = false, sizing = false, moving = false, looping = false, tracking = false, activating = false;
+    bool wanted = false, want_focus = false, setting = false, quiet = false, minimized = false, full = false, sizing = false, moving = false, looping = false, tracking = false, activating = false, drops = false;
     Win *strip = nullptr, *above = nullptr; double strip_height = 0, menus = 0;    // the menu strip at the top of this window; above: this is the strip of that window
     int out = 0; bool pulled = false, hot = false;                                              // how far a hidden strip is out, in pixels; the pointer keeps it out
     WINDOWPLACEMENT before{}; HICON icon = 0;
@@ -42,7 +42,9 @@ std::vector<Monitor> monitors; HWND control = 0; bool background = false, strips
 HCURSOR cursor = 0; HWND focused = 0, capture = 0; POINT last_move{INT_MIN}; HWND last_window = 0;
 u32 held = 0;                                           // modifier keys that are down (their CGEventFlags device bits)
 u32 buttons = 0; int clicks = 0, click_button = -1; DWORD click_time = 0; POINT click_at{};
-enum { M_CALL = WM_APP, M_SHOW };
+enum { M_CALL = WM_APP, M_SHOW, M_DRAG };
+std::string own[CLIP_KINDS]; i64 changes = 1;           // a test's clipboard
+HWND dragged_from = 0;                                  // the window whose drag Windows goes on with (drag.cpp)
 
 void post(win_event e) {
     std::lock_guard g(queue_lock);
@@ -162,7 +164,7 @@ void set_style(Win *w, int s) {
     if (st != now) SetWindowLongW(w->h, GWL_STYLE, st);
     if ((ex ^ now_ex) & ~WS_EX_WINDOWEDGE) SetWindowLongW(w->h, GWL_EXSTYLE, ex);
     if (ex & WS_EX_LAYERED) SetLayeredWindowAttributes(w->h, 0, (BYTE)lround(w->alpha * 255), LWA_ALPHA);
-    bool top = s & WS_MAC_TOPMOST; if (top != !!(now_ex & WS_EX_TOPMOST)) SetWindowPos(w->h, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    bool top = s & WS_MAC_TOPMOST && !background; if (top != !!(now_ex & WS_EX_TOPMOST)) SetWindowPos(w->h, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     int round = w->full ? DWMWCP_DONOTROUND : s & (WS_MAC_TITLED | WS_MAC_ROUND) ? DWMWCP_ROUND : s & WS_MAC_SMALL_ROUND ? DWMWCP_ROUNDSMALL : DWMWCP_DONOTROUND;     // rounded windows also get Windows' shadow
     DwmSetWindowAttribute(w->h, DWMWA_WINDOW_CORNER_PREFERENCE, &round, sizeof round);
     MARGINS edge = {0, 0, s & WS_MAC_TITLED && !w->full ? 1 : 0, 0}; DwmExtendFrameIntoClientArea(w->h, &edge);      // keeps the frame's line and shadow at the top
@@ -171,10 +173,19 @@ void set_style(Win *w, int s) {
     if (st != now) { SetWindowPos(w->h, 0, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); if (!w->full && !IsZoomed(w->h)) set_frame(w, frame); }
     w->setting = setting;
 }
+// Tests stay behind the user's windows, but among each other their windows are in the order that the user would see.
+HWND front_of_ours(HWND but) { for (HWND n = GetTopWindow(0); n; n = GetWindow(n, GW_HWNDNEXT)) if (auto i = windows.find(n); n != but && i != windows.end() && IsWindowVisible(n) && !(i->second->style & WS_MAC_TOPMOST)) return n; return 0; }
+void to_front(HWND h, UINT more = 0) {
+    const UINT f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | more; if (HWND top = front_of_ours(h); !top) SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, f);
+    else if (HWND above = GetWindow(top, GW_HWNDPREV); above != h) SetWindowPos(h, above ? above : HWND_TOP, 0, 0, 0, 0, f);
+}
 void focus(Win *w) {
-    if (background) { if (focused == w->h) return; HWND old = focused; focused = w->h; if (windows.count(old)) post(event(WE_FOCUS, windows[old], 0)); post(event(WE_FOCUS, w, 1)); return; }
+    if (background) { to_front(w->h); if (focused == w->h) return; HWND old = focused; focused = w->h; if (windows.count(old)) post(event(WE_FOCUS, windows[old], 0)); post(event(WE_FOCUS, w, 1)); return; }
     if (IsIconic(w->h)) ShowWindow(w->h, SW_RESTORE);
-    SetForegroundWindow(w->h); SetFocus(w->h);
+    static bool had; if (SetForegroundWindow(w->h) || GetForegroundWindow() == w->h) had = true; SetFocus(w->h);
+    if (!had) {                                         // the first window, and Windows keeps the keyboard where it is: the window is at least seen, not under another program's
+        had = true; for (HWND z : {HWND_TOPMOST, HWND_NOTOPMOST}) SetWindowPos(w->h, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
 }
 void show(Win *w) {                                     // once there is something to see
     KillTimer(w->h, 1); if (!w->wanted) return;
@@ -183,7 +194,7 @@ void show(Win *w) {                                     // once there is somethi
             win_rect less = {0, 0, std::min(1200.0, f.w * .8), std::min(900.0, f.h * .8)}; less.x = f.x + (f.w - less.w) / 2; less.y = f.y + (f.h - less.h) / 2; w->setting = true; set_frame(w, less); w->setting = true;
             w->quiet = true; ShowWindow(w->h, SW_MAXIMIZE); w->quiet = false; w->setting = false; read_frame(w);
         } else ShowWindow(w->h, SW_SHOWNA);
-        if (background) SetWindowPos(w->h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (background && (w->style & WS_MAC_TOPMOST || !front_of_ours(w->h))) to_front(w->h);
     }
     if (w->want_focus) { w->want_focus = false; focus(w); }
 }
@@ -314,7 +325,16 @@ bool key(Win *w, MSG &m) {                              // false: Windows' busin
     if (vk == VK_F4 && (held & 0x60) || vk == VK_SPACE && (held & 0x60) && !(held & 0x18)) return false;      // Alt+F4, Alt+Space
     auto e = event(WE_KEY, w, code); e.count = down ? 1 + again : 0; e.rect = {}; POINT p; GetCursorPos(&p); if (!background) e.rect = to_points(p);
     if (vk == VK_TAB && (held & 0x18)) e.flags = e.flags & ~0x100018 | 0x40001;
-    if (u16 c = function_character(code)) e.text[0] = e.plain[0] = code == 0x30 && held & 6 ? 0x19 : c;
+    // Windows' keys for words, for the ends of a text and for the tabs: on a Mac Option goes by words, Command by lines, and Command up and down goes to the ends.
+    if (held & 0x18 && !(held & 0x60)) switch (vk) {
+    case VK_BACK: if (held & 6) break; [[fallthrough]];
+    case VK_LEFT: case VK_RIGHT: case VK_DELETE: e.flags = e.flags & ~0x100018 | 0x80020; break;
+    case VK_HOME: e.code = code = 0x7e; break;
+    case VK_END: e.code = code = 0x7d; break;
+    case VK_PRIOR: case VK_NEXT: e.code = code = 0x30; e.flags = e.flags & ~0x120018 & ~6 | 0x40001 | (vk == VK_PRIOR ? 0x20002 : 0); break;
+    }
+    if ((vk == VK_LEFT || vk == VK_RIGHT) && held & 0x60 && !(held & 0x1e)) { if (down && !again) for (int n = 1; n >= 0; n--) mouse(w, pointer(), vk == VK_LEFT ? 3 : 4, n); return true; }     // back and forward, like the mouse's own buttons for it
+    if (u16 c = function_character(code)) e.text[0] = e.plain[0] = code == 0x30 && (held & 6 || vk == VK_PRIOR) ? 0x19 : c;
     else {
         bool altgr = held & 0x40; BYTE state[256]{}; HKL layout = GetKeyboardLayout(0); wchar_t text[16]{};
         if (held & 6) state[VK_SHIFT] = 0x80;
@@ -411,7 +431,7 @@ LRESULT CALLBACK procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_SETFOCUS: if (background) return 0; focused = h; read_modifiers(w); post(event(WE_FOCUS, w, 1)); return 0;
     case WM_KILLFOCUS: if (background) return 0; focused = 0; if (held) { held = 0; post(event(WE_FLAGS, w, 0xffff)); } post(event(WE_FOCUS, w, 0)); return 0;
     case WM_ACTIVATEAPP: if (!wp && !background) { click_outside(nullptr); post(event(WE_INACTIVE)); } return 0;
-    case WM_CAPTURECHANGED: if (buttons && !w->looping && (HWND)lp != h) { for (int b = 0; b < 5; b++) if (buttons & 1 << b) { buttons &= ~(1 << b); POINT p; GetCursorPos(&p); mouse(w, p, b, 0); } } return 0;
+    case WM_CAPTURECHANGED: if (buttons && !dragged_from && !w->looping && (HWND)lp != h) { for (int b = 0; b < 5; b++) if (buttons & 1 << b) { buttons &= ~(1 << b); POINT p; GetCursorPos(&p); mouse(w, p, b, 0); } } return 0;
     case WM_NCMOUSEMOVE: watch_strip(w); [[fallthrough]];
     case WM_NCLBUTTONDOWN: case WM_NCLBUTTONDBLCLK: case WM_NCLBUTTONUP:
         if (wp == HTMAXBUTTON) {                        // the Mac side's own zoom button, which Windows only knows for the snap layouts
@@ -446,7 +466,12 @@ LRESULT CALLBACK procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_SYSCHAR: return 0;
     case WM_COPYDATA: {
-        auto &d = *(COPYDATASTRUCT *)lp; if (d.dwData != WM_COPYDATA_ADDRESS || d.cbData > 65536) return FALSE;
+        auto &d = *(COPYDATASTRUCT *)lp; if (background && d.dwData == WM_COPYDATA_DROP) {
+            std::wstring s((wchar_t *)d.lpData, d.cbData / 2); if (s[0] != L'c') return drop_test(h, s); for (auto &o : own) o.clear();        // "c": is copied, in lines like those of a drag
+            for (size_t a = s.find(L'\n'), b; a != s.npos; a = b) { b = s.find(L'\n', a + 1); std::wstring v = s.substr(a + 2, b == s.npos ? b : b - a - 2); if (s[a + 1] == L'f') own[CLIP_FILES] += from_windows(v) + '\0'; else if (s[a + 1] == L't') own[CLIP_TEXT].assign((char *)v.data(), v.size() * 2); }
+            changes++; post(event(WE_CLIPBOARD)); return TRUE;
+        }
+        if (d.dwData != WM_COPYDATA_ADDRESS || d.cbData > 65536) return FALSE;
         { std::lock_guard g(queue_lock); addresses.emplace_back((wchar_t *)d.lpData, d.cbData / 2); } post(event(WE_OPEN)); return TRUE;
     }
     case WM_INPUTLANGCHANGE: post(event(WE_LAYOUT)); break;
@@ -492,11 +517,15 @@ std::string html_part(const std::string &s) {
     auto number = [&](const char *name) { size_t i = s.find(name); return i == s.npos ? s.npos : (size_t)strtoull(s.c_str() + i + strlen(name), 0, 10); }; size_t a = number("StartFragment:"), b = number("EndFragment:");
     return a < b && b <= s.size() ? "<meta charset=\"utf-8\">" + s.substr(a, b - a) : "";
 }
+std::string file_list(HDROP h) {                        // of Explorer's: Mac paths, each with a zero at its end
+    std::string r; UINT n = DragQueryFileW(h, 0xffffffff, 0, 0);
+    for (UINT i = 0; i < n; i++) { std::wstring w(DragQueryFileW(h, i, 0, 0) + 1, 0); w.resize(DragQueryFileW(h, i, w.data(), (UINT)w.size())); if (std::string s = from_windows(w); !s.empty()) r += s + '\0'; } return r;
+}
 i64 clipboard(int op, win_call &c) {
-    static const UINT html = RegisterClipboardFormatW(L"HTML Format"), png = RegisterClipboardFormatW(L"PNG"); static std::string own[CLIP_KINDS]; static i64 changes = 1; bool apart = private_clipboard();
+    static const UINT html = RegisterClipboardFormatW(L"HTML Format"), png = RegisterClipboardFormatW(L"PNG"); bool apart = private_clipboard();
     auto give = [&](const std::string &s) { if (c.p) memcpy(c.p, s.data(), std::min((i64)s.size(), c.a)); return (i64)s.size(); };
     if (op == WIN_CLIPBOARD && apart) { int kinds = 0; for (int i = 0; i < CLIP_KINDS; i++) kinds |= !own[i].empty() << i; return c.a ? kinds : changes; }
-    if (op == WIN_CLIPBOARD) return c.a ? !!IsClipboardFormatAvailable(CF_UNICODETEXT) << CLIP_TEXT | !!IsClipboardFormatAvailable(html) << CLIP_HTML | (IsClipboardFormatAvailable(png) || IsClipboardFormatAvailable(CF_BITMAP)) << CLIP_PICTURE : GetClipboardSequenceNumber();
+    if (op == WIN_CLIPBOARD) return c.a ? !!IsClipboardFormatAvailable(CF_UNICODETEXT) << CLIP_TEXT | !!IsClipboardFormatAvailable(html) << CLIP_HTML | (IsClipboardFormatAvailable(png) || IsClipboardFormatAvailable(CF_BITMAP)) << CLIP_PICTURE | !!IsClipboardFormatAvailable(CF_HDROP) << CLIP_FILES : GetClipboardSequenceNumber();
     if (op == WIN_COPY) {
         std::string s[CLIP_KINDS], dib; for (int i = 0; i < CLIP_KINDS; i++) if (auto &p = ((win_clip *)c.p)[i]; p.size) s[i].assign((char *)p.data, p.size);
         if (!s[CLIP_PICTURE].empty() && !read_picture(std::string(s[CLIP_PICTURE]), s[CLIP_PICTURE], dib)) s[CLIP_PICTURE].clear();
@@ -512,8 +541,15 @@ i64 clipboard(int op, win_call &c) {
     std::string &r = last[c.b]; r.clear(); auto get = [&](UINT format) { if (HANDLE g = GetClipboardData(format)) if (void *p = GlobalLock(g)) { r.assign((char *)p, GlobalSize(g)); GlobalUnlock(g); } };
     if (c.b == CLIP_TEXT) { get(CF_UNICODETEXT); r.resize(wcsnlen((wchar_t *)r.data(), r.size() / 2) * 2); }
     else if (c.b == CLIP_HTML) { get(html); r = html_part(r); }
+    else if (c.b == CLIP_FILES) { if (HDROP h = (HDROP)GetClipboardData(CF_HDROP)) r = file_list(h); }
     else if (get(png); r.empty() && codecs()) if (HBITMAP b = (HBITMAP)GetClipboardData(CF_BITMAP)) if (Com<IWICBitmap> p; SUCCEEDED(codecs()->CreateBitmapFromHBITMAP(b, 0, WICBitmapIgnoreAlpha, &p))) r = to_png(p);
     CloseClipboard(); read[c.b] = now; return give(r);
+}
+bool dark_look() {                                      // CIDER_LOOK: dark, light, or a file: dark while it is there. Tests are light without it, so that their pictures stay the same
+    wchar_t s[MAX_PATH]; DWORD n = GetEnvironmentVariableW(L"CIDER_LOOK", s, MAX_PATH);
+    if (n && n < MAX_PATH) return !lstrcmpiW(s, L"dark") || lstrcmpiW(s, L"light") && GetFileAttributesW(s) != INVALID_FILE_ATTRIBUTES;
+    DWORD light = 1, size = sizeof light; if (background) return false;
+    return !RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, 0, &light, &size) && !light;
 }
 i64 call(int op, win_call &c) {
     switch (op) {
@@ -522,10 +558,14 @@ i64 call(int op, win_call &c) {
             win_screen &s = ((win_screen *)c.p)[n++]; s = {to_points(m, m.px), to_points(m, m.work), m.scale, m.hz, m.id, (u32)(m.px.right - m.px.left), (u32)(m.px.bottom - m.px.top), {}}; memcpy(s.name, m.name, sizeof s.name);
         } return n;
     }
+    case WIN_DRAG_OUT: {
+        if (dragged_from) return 1; HWND from = GetCapture(); if (background) from = focused; if (!(buttons & 1) || !windows.count(from) || own_window_at(pointer())) return 0; if (!c.p) return 1;
+        if (!drag_take(*(win_drag *)c.p)) return 0; dragged_from = from; PostMessageW(control, M_DRAG, 0, 0); return 1;
+    }
     case WIN_CREATE: {
         Win *w = new Win; w->frame = c.rect; w->scale = monitor_of(c.rect).scale;
         w->h = CreateWindowExW(c.a & WS_MAC_POPUP || background ? WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW : 0, L"cider", L"", WS_POPUP, 0, 0, 1, 1, 0, 0, GetModuleHandleW(0), 0); if (!w->h) { delete w; return 0; }
-        { std::lock_guard g(windows_lock); windows[w->h] = w; } w->setting = true; SetWindowLongPtrW(w->h, GWLP_USERDATA, (LONG_PTR)w); set_style(w, (int)c.a); set_frame(w, c.rect); return (i64)w->h;
+        { std::lock_guard g(windows_lock); windows[w->h] = w; } w->setting = true; SetWindowLongPtrW(w->h, GWLP_USERDATA, (LONG_PTR)w); set_style(w, (int)c.a); set_frame(w, c.rect); if (background) to_front(w->h); return (i64)w->h;
     }
     case WIN_CURSOR: { HCURSOR old = cursor; bool own = c.a == -2; static bool owned; cursor = make_cursor(c); POINT p; GetCursorPos(&p); HWND over = WindowFromPoint(p); if (windows.count(over) && SendMessageW(over, WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y)) == HTCLIENT) SetCursor(cursor); if (owned) DestroyCursor(old); owned = own; return 0; }
     case WIN_POINTER: { POINT p; double *d = (double *)c.p; if (c.a) { p = to_pixels(d[0], d[1]); return SetCursorPos(p.x, p.y); } p = pointer(); win_rect r = to_points(p); d[0] = r.x; d[1] = r.y; return buttons; }
@@ -535,7 +575,7 @@ i64 call(int op, win_call &c) {
         return 0;
     }
     case WIN_STACK: { int n = 0; for (HWND h = GetTopWindow(0); h && n < c.a; h = GetWindow(h, GW_HWNDNEXT)) if (windows.count(h) && IsWindowVisible(h)) ((u64 *)c.p)[n++] = (u64)h; return n; }
-    case WIN_BEEP: MessageBeep(MB_OK); return 0;
+    case WIN_BEEP: if (!background) MessageBeep(MB_OK); return 0;  // tests stay silent
     case WIN_WRITE_TO: {                                    // only these two: other kinds of addresses can start anything
         std::string to = (char *)c.p; if (_strnicmp(to.c_str(), "mailto:", 7) && _strnicmp(to.c_str(), "tel:", 4)) return 0;
         if (background) { fprintf(stderr, "cider: would open %s\n", to.c_str()); return 1; }
@@ -572,17 +612,19 @@ i64 call(int op, win_call &c) {
     case WIN_DESTROY:
         if (w->above) set_strip(w->above, nullptr); if (w->strip) set_strip(w, nullptr);
         { std::lock_guard g(windows_lock); windows.erase(h); for (Surface *f : w->surfaces) f->window = 0; if (w->dc) { DeleteDC(w->dc); DeleteObject(w->bitmap); } } if (focused == h) focused = 0; if (capture == h) capture = 0;
-        SetWindowLongPtrW(h, GWLP_USERDATA, 0); film_forget(h); DestroyWindow(h); if (w->icon) DestroyIcon(w->icon); delete w; return 1;
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0); film_forget(h); if (w->drops) drops_end(h); DestroyWindow(h); if (w->icon) DestroyIcon(w->icon); delete w; return 1;
     case WIN_STYLE: if (c.a != w->style) set_style(w, (int)c.a); return 1;
     case WIN_FRAME: if (memcmp(&c.rect, &w->frame, sizeof c.rect)) set_frame(w, c.rect); return 1;
     case WIN_INFO: *(win_info *)c.p = {w->frame, w->scale, w->wanted, IsIconic(h), IsZoomed(h), w->full, focused == h}; return 1;
     case WIN_SHOW:
+        if (c.a && !w->drops && !w->above && !(w->style & (WS_MAC_POPUP | WS_MAC_CLICK_THROUGH))) { w->drops = true; drops_start(h); }
         w->wanted = c.a; if (!c.a) { w->want_focus = false; KillTimer(h, 1); ShowWindow(h, SW_HIDE); if (background && focused == h) { focused = 0; for (HWND n = h; (n = GetWindow(n, GW_HWNDNEXT));) if (auto i = windows.find(n); i != windows.end() && IsWindowVisible(n) && !(i->second->style & WS_MAC_POPUP)) { focus(i->second); break; } } return 1; }
         if (w->bits) show(w); else SetTimer(h, 1, 300, 0); return 1;         // rather than an empty window, for a moment
     case WIN_ORDER: {
-        if (background || w->above) return 1;           // tests stay behind the user's windows
+        if (w->above) return 1;
         HWND after = c.a && windows.count((HWND)c.a) ? (HWND)c.a : 0;
         if (after && c.b) { after = GetWindow(after, GW_HWNDPREV); if (after == h) return 1; if (!after) after = HWND_TOP; } else if (!after) after = c.b ? HWND_TOP : HWND_BOTTOM;
+        if (background && after == HWND_TOP) return to_front(h, SWP_NOOWNERZORDER), 1;
         return SetWindowPos(h, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
     case WIN_FOCUS: if (IsWindowVisible(h)) focus(w); else w->want_focus = true; return 1;
@@ -606,9 +648,18 @@ i64 call(int op, win_call &c) {
     }
     return 0;
 }
+// ---- dragging to and from other programs (drag.cpp) ----
+void drag_out() {
+    HWND from = dragged_from; int r = drag_run(background); auto i = windows.find(from); dragged_from = 0; Win *w = i == windows.end() ? nullptr : i->second; auto e = event(WE_DRAGGED, w, r); if (!w) { buttons = 0; post(e); return; }
+    if (r == DRAG_BACK && (background || GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000)) { SetCapture(from); post(e); return; }      // goes on as a drag of the program's own
+    post(e); if (r == DRAG_ESCAPED) for (int down = 1; down >= 0; down--) { auto k = event(WE_KEY, w, 0x35); k.count = down; k.text[0] = k.plain[0] = 0x1b; post(k); }
+    if (buttons & 1) { buttons &= ~1; mouse(w, pointer(), 0, 0); }
+}
 LRESULT CALLBACK control_procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (m == M_CALL) return call((int)wp, *(win_call *)lp);
+    if (m == M_DRAG) { drag_out(); return 0; }
     if (m == WM_CLIPBOARDUPDATE) post(event(WE_CLIPBOARD));
+    if (m == WM_SETTINGCHANGE && lp && !lstrcmpiW((const wchar_t *)lp, L"ImmersiveColorSet")) { static int last = -1; int now = dark_look(); if (now != last) { last = now; post(event(WE_LOOK)); } }
     if (m == WM_DISPLAYCHANGE || m == WM_SETTINGCHANGE && wp == SPI_SETWORKAREA) { read_monitors(); post(event(WE_SCREENS)); }
     return DefWindowProcW(h, m, wp, lp);
 }
@@ -717,8 +768,14 @@ void surface_show(u64 id, int width, int height, const u32 *pixels, bool opaque,
         while (to > from && !memcmp(&f->pixels[(size_t)(to - 1) * width], pixels + (size_t)(to - 1) * width, row)) to--;
         if (from == to) return;
     }
-    f->pixels.resize((size_t)width * height); memcpy(&f->pixels[(size_t)from * width], pixels + (size_t)from * width, (to - from) * row); f->width = width; f->height = height; f->opaque |= opaque;
-    if (f->window && f->visible) { GdiFlush(); RECT r = f->place; r.bottom = std::min(r.bottom, f->place.top + height - from); r.top += height - to; profile_frame(r.top, r.bottom); compose(f->window, r); showing = began; show_changes(f->window, r); }
+    f->pixels.resize((size_t)width * height); f->width = width; f->height = height; f->opaque |= opaque; bool seen = f->window && f->visible; if (seen) GdiFlush();
+    static const bool whole = GetEnvironmentVariableA("CIDER_WHOLE_PICTURES", 0, 0) != 0;        // for comparison
+    int some = whole || f->place.right - f->place.left > width || f->place.bottom - f->place.top > height ? to - from : 48;      // rows at a time: they are still in the processor's cache when they go on into the window's picture. missing() looks at all of them
+    for (int low = from, high; low < to; low = high) {
+        high = std::min(to, low + some); memcpy(&f->pixels[(size_t)low * width], pixels + (size_t)low * width, (high - low) * row);
+        if (seen) { RECT r = f->place; r.bottom = std::min(r.bottom, f->place.top + height - low); r.top += height - high; compose(f->window, r); }
+    }
+    if (seen) { RECT r = f->place; r.bottom = std::min(r.bottom, f->place.top + height - from); r.top += height - to; profile_frame(r.top, r.bottom); showing = began; show_changes(f->window, r); }
 }
 
 u64 window_call(u32 op, u64 arguments) {
@@ -738,11 +795,19 @@ u64 window_call(u32 op, u64 arguments) {
     }
     if (op == WIN_PRESENT) return present(c);
     if (op == WIN_READ) return read_text(*(win_read *)c.p);      // on the thread that asks: the windows go on
+    if (op == WIN_PASSKEYS || op == WIN_PASSKEY || op == WIN_PASSKEY_END) {      // for Safari itself, which has checked who asks; never for the programs that run pages
+        static bool safari = exe_path.find(".app/Contents/MacOS/Safari") != std::string::npos; if (!safari) return 0; if (op == WIN_PASSKEYS) return passkeys_able(); if (op == WIN_PASSKEY_END) { passkey_cancel(c.a); return 1; }
+        { std::lock_guard g(windows_lock); auto i = windows.find((HWND)c.window); if (i == windows.end() || !i->second->wanted) return PASSKEY_REFUSED; } return passkey((HWND)c.window, c.a, *(win_passkey *)c.p, background);
+    }
     if (op == WIN_LOCK) {                               // Windows' own store for programs' secrets (DPAPI), tied to the user's Windows account
         auto &l = *(win_lock *)c.p; DATA_BLOB in{(DWORD)l.size, (BYTE *)l.in}, out{}; if (l.size < 0 || l.size > 1 << 20) return -1;
         if (!(c.a ? CryptProtectData(&in, L"Cider", 0, 0, 0, CRYPTPROTECT_UI_FORBIDDEN, &out) : CryptUnprotectData(&in, 0, 0, 0, 0, CRYPTPROTECT_UI_FORBIDDEN, &out))) return -1;
         i64 n = out.cbData <= l.room ? out.cbData : -1; if (n >= 0) memcpy(l.out, out.pbData, n); SecureZeroMemory(out.pbData, out.cbData); LocalFree(out.pbData); return n;
     }
+    if (op == WIN_DROP) return drop_data(c.b, c.p, c.a);
+    if (op == WIN_DROP_ANSWER) { drop_answer(c.a, c.b); return 1; }
+    if (op == WIN_DRAG_OUT) return SendMessageW(control, M_CALL, op, (LPARAM)&c);
+    if (op == WIN_DARK) return dark_look();
     if (op == WIN_DUE) return picture_due(c.rect.x);
     if (op == WIN_CLOCK) {
         DWM_TIMING_INFO i{}; i.cbSize = sizeof i; if (DwmGetCompositionTimingInfo(0, &i) || !i.qpcRefreshPeriod) return 0; LARGE_INTEGER f, q; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&q);
@@ -752,4 +817,15 @@ u64 window_call(u32 op, u64 arguments) {
     if (op == WIN_KEYS) return call(op, c);             // asked at each drawing of a menu; needs no window
     return SendMessageW(control, M_CALL, op, (LPARAM)&c);
 }
+std::string clip_html(const std::string &html) { return html_format(html); }
+std::string clip_files(void *h) { return file_list((HDROP)h); }
+std::string clip_html_part(const std::string &s) { return html_part(s); }
+void drop_event(HWND h, int code, POINT screen, int allowed, int number) {
+    auto i = windows.find(h); if (i == windows.end()) return; Win *w = i->second; POINT p = inside(w, screen); auto e = event(WE_DROP, w, code); e.count = number; e.buttons = allowed; e.rect = to_points(screen); e.wx = p.x / w->scale; e.wy = p.y / w->scale; post(e);
+}
+bool own_window_at(POINT p) {
+    if (background) { for (auto &[h, w] : windows) if (RECT r; !(w->style & WS_MAC_CLICK_THROUGH) && IsWindowVisible(h) && GetWindowRect(h, &r) && PtInRect(&r, p)) return true; return false; }      // a test's windows lie behind others
+    DWORD id = 0; if (HWND h = WindowFromPoint(p)) GetWindowThreadProcessId(h, &id); return id == GetCurrentProcessId();
+}
+void drag_moved(POINT p) { static POINT last{INT_MIN}; if (p.x == last.x && p.y == last.y) return; last = p; if (auto i = windows.find(dragged_from); i != windows.end()) mouse(i->second, p, -1, 0); }
 void note_clicked(i64 id) { post(event(WE_NOTE, nullptr, (int)id)); }

@@ -2,10 +2,10 @@
 // All Mac memory comes from address ranges reserved at start as "placeholders". A page is then either a gap,
 // part of a private allocation (committed page by page) or part of a view of a shared section. Any 4 KiB
 // range can change between the three, so MAP_FIXED works everywhere.
-#include "host.h"
+#include "share.h"
 #pragma comment(lib, "onecore.lib")
 
-struct Region { u64 end; int prot; int flags; std::shared_ptr<void> section; u64 off; bool lazy; std::string name; u64 file_id; bool copies = false; };   // copies: a private view, whose pages are copied when written
+struct Region { u64 end; int prot; int flags; std::shared_ptr<void> section; u64 off; bool lazy; std::string name; u64 file_id; bool copies = false; u32 uses = 1; };   // copies: a private view, whose pages are copied when written; uses: see park()
 enum { PRIVATE, VIEW, COPIES };
 struct Block { u64 end; int view; };                    // a Windows allocation; what is between them is a gap
 static std::map<u64, Region> regions;                   // what the Mac side has mapped
@@ -55,6 +55,36 @@ static void put_view(u64 lo, u64 hi, HANDLE section, u64 off, int prot, bool cop
 static bool make_private(u64 lo, u64 hi);
 static bool commit(u64 lo, u64 hi, int prot);
 
+// Shared memory that was just unmapped keeps its view for a second. WebKit's processes hand each other pictures in such memory and map it anew for each
+// one, and the first touch of a page in a new view costs a fault: copying a full window's picture took 4.8 ms, 0.8 of them for copying. Such a view has a
+// block but no region, so it is not there for the Mac side, and whatever takes its place removes it.
+// Safari holds a surface it has shown for a while and looks it up again meanwhile. As on a Mac a process then has it at one place (surface_views), which counts its users.
+struct Parked { u64 lo, hi, id, off, since; int prot; std::shared_ptr<void> section; };
+static std::unordered_map<u64, u64> surface_views;      // the memory's number -> where it is
+static std::vector<Parked> parked; static u64 parked_size; static int parked_by; static HANDLE parked_event;
+static void unpark(size_t i) { parked_size -= parked[i].hi - parked[i].lo; parked.erase(parked.begin() + i); }
+static void unpark_view(size_t i) { UnmapViewOfFile2(GetCurrentProcess(), (void *)parked[i].lo, MEM_PRESERVE_PLACEHOLDER); blocks.erase(parked[i].lo); unpark(i); }
+static DWORD WINAPI parked_main(void *) {
+    for (;;) {
+        Sleep(300); bool none; { Guard g; while (!parked.empty() && GetTickCount64() - parked[0].since > 1000) unpark_view(0); none = parked.empty(); if (none) ResetEvent(parked_event); }
+        if (none) WaitForSingleObject(parked_event, INFINITE);
+    }
+}
+static const bool new_views = GetEnvironmentVariableA("CIDER_NEW_VIEWS", 0, 0) != 0;       // for comparison
+static bool park(u64 lo, u64 hi) {                      // instead of unmap()
+    if (new_views || hi - lo < 64 << 10 || hi - lo > 64 << 20) return false;
+    auto r = regions.find(lo); auto b = blocks.find(lo); if (r == regions.end() || b == blocks.end() || r->second.end != hi || b->second.end != hi || b->second.view != VIEW || !r->second.section || !r->second.file_id || r->second.file_id & 0x40000000) return false;      // memory, not a file
+    if (r->second.uses > 1) { r->second.uses--; return true; }
+    if (parked_by != my_pid) { parked_event = CreateEventW(0, TRUE, FALSE, 0); HANDLE t = CreateThread(0, 1 << 18, parked_main, 0, STACK_SIZE_PARAM_IS_A_RESERVATION, 0); if (!t) return false; CloseHandle(t); parked_by = my_pid; }      // fork() leaves the thread behind
+    while (!parked.empty() && (parked_size + hi - lo > 128 << 20 || parked.size() >= 200)) unpark_view(0);
+    if (parked.empty()) SetEvent(parked_event);
+    parked.push_back({lo, hi, r->second.file_id, r->second.off, GetTickCount64(), r->second.prot, r->second.section}); parked_size += hi - lo; regions.erase(r); return true;
+}
+static u64 take_parked(u64 len, u64 id, u64 off, HANDLE section, int prot) {        // 0: none
+    for (size_t i = parked.size(); i--;) if (auto &p = parked[i]; p.id == id && p.off == off && p.hi - p.lo == len && CompareObjectHandles(p.section.get(), section)) { u64 at = p.lo; if (p.prot != prot) commit(at, at + len, prot); unpark(i); return at; }
+    return 0;
+}
+
 // Removes the shared views that touch [lo, hi); the parts outside are mapped again.
 static void drop_views(u64 lo, u64 hi) {
     for (auto it = blocks.lower_bound(lo) == blocks.begin() ? blocks.begin() : std::prev(blocks.lower_bound(lo)); it != blocks.end() && it->first < hi;) {
@@ -63,7 +93,7 @@ static void drop_views(u64 lo, u64 hi) {
         bool copies = it->second.view == COPIES; std::pair<u64, u64> parts[] = {{a, std::min(b, lo)}, {std::max(a, hi), b}}; std::vector<u8> kept[2]; DWORD old;
         if (copies) for (int i = 0; i < 2; i++) if (auto [x, y] = parts[i]; x < y) { VirtualProtect((void *)x, y - x, PAGE_EXECUTE_READ, &old); kept[i].assign((u8 *)x, (u8 *)y); }
         UnmapViewOfFile2(GetCurrentProcess(), (void *)a, MEM_PRESERVE_PLACEHOLDER);
-        it = blocks.erase(it);
+        it = blocks.erase(it); for (size_t i = 0; i < parked.size(); i++) if (parked[i].lo == a) { unpark(i); break; }
         for (auto &part : parts) {
             if (part.first >= part.second) continue;
             split(regions, part.first); split(regions, part.second);
@@ -183,11 +213,17 @@ static void unmap(u64 lo, u64 hi) {
 // What programs map of a file without writing to it - the code of libraries, their tables - is the same in every process, also
 // after patch_code(). The first process makes the copy, in memory with a name; the others map that, and pages they write become
 // their own. A copy ends when no process has it any more. Its last page says whether it is ready.
-constexpr u64 SHARE = 64 << 10;
+constexpr u64 SHARE = 64 << 10; extern bool boxed;
 static HANDLE shared_copy(File &file, u64 off, u64 len, int prot) {
     if (file.kind != File::Disk || file.path.ends_with("/libsystem_kernel.dylib")) return nullptr;
     static bool never = GetEnvironmentVariableA("CIDER_OWN_COPIES", 0, 0) > 0; if (never) return nullptr;
-    static u32 build = [] { u8 *b = (u8 *)GetModuleHandleW(0); return ((IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew))->FileHeader.TimeDateStamp; }();
+    if (boxed) return (HANDLE)server(H_COPY, {(u64)file.h, off, len, (u64)prot});       // of a name we may not open
+    // Which cider.exe: another one may patch otherwise. The server asks for pages that are shut in, and must find the same copies
+    static u32 build = [] {
+        std::vector<u8> own(4096); wchar_t w[MAX_PATH] = {}; GetModuleFileNameW(0, w, MAX_PATH); std::wstring name = w; name = name.substr(0, name.rfind(L'\\') + 1) + L"cider.exe"; DWORD n = 0;
+        HANDLE h = CreateFileW(name.c_str(), GENERIC_READ, 7, 0, OPEN_EXISTING, 0, 0); if (h != INVALID_HANDLE_VALUE) { ReadFile(h, own.data(), 4096, &n, 0); CloseHandle(h); }
+        u8 *b = n == 4096 && ((IMAGE_DOS_HEADER *)own.data())->e_lfanew < 3000 ? own.data() : (u8 *)GetModuleHandleW(0); return ((IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew))->FileHeader.TimeDateStamp;
+    }();
     BY_HANDLE_FILE_INFORMATION i; if (!GetFileInformationByHandle(file.h, &i)) return nullptr;
     u64 size = (u64)i.nFileSizeHigh << 32 | i.nFileSizeLow; if (off >= size) return nullptr;
     wchar_t name[200]; swprintf(name, 200, L"Local\\cider-copy-%x-%x-%x%08x-%x%08x-%llx-%llx-%llx-%d", build, i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow, i.ftLastWriteTime.dwHighDateTime, i.ftLastWriteTime.dwLowDateTime, size, off, len, prot & P_EXEC ? 1 : 0);
@@ -227,20 +263,28 @@ i64 vm_mmap(u64 addr, u64 len, int prot, int flags, FileP file, u64 off) {
     } else if (file && file->kind != File::Disk && file->kind != File::Mem) return -E_ACCES;
 
     std::shared_ptr<void> own(section, [](HANDLE h) { if (h) CloseHandle(h); });      // open as long as a part of the region is
-    std::unique_ptr<Guard> g(new Guard);
+    std::unique_ptr<Guard> g(new Guard); bool surface_new = false;
     if (flags & (M_FIXED | M_NOREPLACE)) {
         if ((addr & (PAGE - 1)) || !in_arena(addr, addr + map_len)) return addr & (PAGE - 1) ? -E_INVAL : -E_NOMEM;
         if ((flags & M_NOREPLACE) && !is_free(addr, addr + map_len)) return -E_EXIST;
         unmap(addr, addr + map_len);
     } else {
         addr = page_down(addr);
+        if (bool surface = file && !off && file->path.starts_with("/memfd:/IOSurface."); !addr && section && file->kind == File::Mem && !new_views) {
+            if (auto v = surface_views.find(file->id); surface && v != surface_views.end()) {
+                auto o = regions.find(v->second); if (o != regions.end() && o->second.end == o->first + map_len && o->second.file_id == file->id && o->second.prot == prot && !o->second.off && CompareObjectHandles(o->second.section.get(), section)) { o->second.uses++; return o->first; }
+                surface_views.erase(v);
+            }
+            if (u64 at = take_parked(map_len, file->id, off, section, prot)) { regions[at] = {at + map_len, prot, flags, own, off, false, file->path, file->id}; if (surface) surface_views[file->id] = at; return at; }
+            if (surface && map_len >= 64 << 10) { if (surface_views.size() > 4096) std::erase_if(surface_views, [](auto &v) { auto o = regions.find(v.second); return o == regions.end() || o->second.file_id != v.first; }); surface_new = true; }
+        }
         if (!addr || !in_arena(addr, addr + map_len) || !is_free(addr, addr + map_len)) addr = find_free(map_len);
         if (!addr) return -E_NOMEM;
     }
     u64 end = addr + map_len;
     static std::atomic<u32> files_mapped; Region r = {end, prot, flags, own, off, false, file ? file->path : "", !section ? 0 : file->kind == File::Mem ? file->id : (u64)my_pid << 32 | 0x40000000 | ++files_mapped};   // the number under which other processes get it
     if (section) {
-        regions[addr] = r;
+        regions[addr] = r; if (surface_new) surface_views[file->id] = addr;
         put_view(addr, end, section, off, prot);
         return blocks.count(addr) ? (i64)addr : -E_NOMEM;
     }
@@ -278,7 +322,7 @@ i64 vm_mmap(u64 addr, u64 len, int prot, int flags, FileP file, u64 off) {
 i64 vm_munmap(u64 addr, u64 len) {
     if (addr & (PAGE - 1)) return -E_INVAL;
     if (!in_arena(addr, addr + page_up(len))) return 0;
-    Guard g; unmap(addr, addr + page_up(len));
+    Guard g; if (!park(addr, addr + page_up(len))) unmap(addr, addr + page_up(len));
     return 0;
 }
 

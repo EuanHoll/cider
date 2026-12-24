@@ -123,8 +123,8 @@ static void (*old_draw)(NSView *, SEL, NSRect);
 static void draw(NSView *self, SEL s, NSRect r) {
     old_draw(self, s, r); if (self != tracked) return; CGFloat h = NSHeight(self.window.frame), H = NSHeight(self.frame), W = NSWidth(self.bounds);
     for (int end = 0; end < 2; end++) if (end ? hidden_ < H - h : hidden_ > 0) {
-        NSRect strip = NSMakeRect(0, end ? hidden_ + h - 16 : hidden_, W, 16); [[NSColor colorWithWhite:.96 alpha:1] set]; NSRectFill(strip); CGFloat y = NSMidY(strip) + (end ? 2 : -2), d = end ? -4 : 4;
-        NSBezierPath *p = [NSBezierPath bezierPath]; [p moveToPoint:NSMakePoint(W / 2 - 5, y + d)]; [p lineToPoint:NSMakePoint(W / 2, y)]; [p lineToPoint:NSMakePoint(W / 2 + 5, y + d)]; p.lineWidth = 1.5; [[NSColor colorWithWhite:.4 alpha:1] set]; [p stroke];
+        NSRect strip = NSMakeRect(0, end ? hidden_ + h - 16 : hidden_, W, 16); [[NSColor performSelector:@selector(menuBackgroundColor)] set]; NSRectFill(strip); CGFloat y = NSMidY(strip) + (end ? 2 : -2), d = end ? -4 : 4;
+        NSBezierPath *p = [NSBezierPath bezierPath]; [p moveToPoint:NSMakePoint(W / 2 - 5, y + d)]; [p lineToPoint:NSMakePoint(W / 2, y)]; [p lineToPoint:NSMakePoint(W / 2 + 5, y + d)]; p.lineWidth = 1.5; [[NSColor secondaryLabelColor] set]; [p stroke];
     }
 }
 
@@ -183,7 +183,10 @@ static NSArray *menuItems(NSView *self, SEL s) { return tidy(old_menuItems(self,
 // (Develop > User Agent) and of its background pages stayed empty, and a submenu without items does not open.
 @interface NSObject (FillsMenus) - (void)updateMenu:(NSMenu *)m withEvent:(NSEvent *)e withFlags:(NSUInteger)f; @end
 static void (*old_updateMenu)(NSMenu *, SEL);
-static void updateMenu(NSMenu *self, SEL s) { id d = self.delegate; if ([d respondsToSelector:@selector(updateMenu:withEvent:withFlags:)]) [d updateMenu:self withEvent:[NSApp currentEvent] withFlags:0]; old_updateMenu(self, s); }
+static void updateMenu(NSMenu *self, SEL s) { id d = self.delegate; if ([d respondsToSelector:@selector(updateMenu:withEvent:withFlags:)]) [d updateMenu:self withEvent:[NSApp currentEvent] withFlags:0]; old_updateMenu(self, s);
+    for (NSMenuItem *i in self.itemArray) if (i.action == sel_registerName("pasteAndNavigate:") && !i.title.length) { i.title = NSLocalizedString(@"Paste and Go", nil); i.enabled = NO; }     // nothing is on the clipboard
+    if (getenv("SOW_UI")) for (NSMenuItem *i in self.itemArray) fprintf(stderr, "[menu] “%s” %s%s%s %s\n", i.title.UTF8String, i.isSeparatorItem ? "line" : "", i.hidden ? "hidden " : "", i.view ? object_getClassName(i.view) : "", i.action ? sel_getName(i.action) : "-");
+}
 
 __attribute__((constructor)) static void install(void) {
     REPLACE("NSMenu", "_updateWithoutSubmenus", updateMenu);

@@ -35,7 +35,7 @@ static void (*old_hid)(NSSplitViewItem *, SEL, BOOL); static void hid(NSSplitVie
 - (void)splitViewItem:(NSSplitViewItem *)i isChangingCollapsed:(BOOL)c animated:(BOOL)a {}
 - (void)splitViewItem:(NSSplitViewItem *)i didChangeCollapsed:(BOOL)c animated:(BOOL)a {}
 @end
-static char kAnimated;
+static char kAnimated; extern void SOWHoldWindows(BOOL hold);        // waiting.m
 // The movement: Darling puts the item in its new state at once. That state is laid out, and the layers slide there from where they were.
 static CGPoint place(NSView *v) { return v.layer ? v.layer.position : CGPointZero; }
 static void slide(NSView *v, CGPoint from) {
@@ -54,15 +54,16 @@ static void setCollapsed(NSSplitViewItem *self, SEL s, BOOL v) {
     [c splitViewItem:self willChangeCollapsed:v animated:animated];
     NSArray *views = animated ? [[view.subviews copy] autorelease] : nil; NSMutableArray *from = [NSMutableArray array]; for (NSView *w in views) [from addObject:[NSValue valueWithPoint:place(w)]]; NSView *own = self._existingHostView;
     old_setCollapsed(self, s, v);
-    [c splitViewItem:self isChangingCollapsed:v animated:animated]; [view.window layoutIfNeeded];
-    if (!animated) { [c splitViewItem:self didChangeCollapsed:v animated:NO]; return; }
+    [c splitViewItem:self isChangingCollapsed:v animated:animated];
+    if (!animated) { [view.window layoutIfNeeded]; [c splitViewItem:self didChangeCollapsed:v animated:NO]; return; }
     void (^move)(void) = ^{
         for (NSUInteger i = 0; i < views.count; i++) if (![views[i] isHidden]) {
             NSView *w = views[i]; CGPoint p = [from[i] pointValue]; if (w == own && !v) p = CGPointMake(place(w).x + (i ? 1 : -1) * w.bounds.size.width, place(w).y);       // what opens comes from its side of the window
             slide(w, p); if (w == own && !v) for (NSView *t in SOWTitles(self)) slide(t, CGPointMake(place(t).x + p.x - place(w).x, place(t).y));
         }
     };
-    move(); dispatch_async(dispatch_get_main_queue(), ^{ [c splitViewItem:self didChangeCollapsed:v animated:YES]; [view.window layoutIfNeeded]; move(); });      // only now Safari gives its sidebar the width it had
+    // Only in the block Safari gives its sidebar the width it had: no layout and no picture of the whole window before that.
+    SOWHoldWindows(YES); dispatch_async(dispatch_get_main_queue(), ^{ [c splitViewItem:self didChangeCollapsed:v animated:YES]; [view.window layoutIfNeeded]; move(); SOWHoldWindows(NO); });
 }
 
 __attribute__((constructor)) static void install(void) {

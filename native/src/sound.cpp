@@ -11,18 +11,20 @@
 #include <avrt.h>
 #include <mmdeviceapi.h>
 #include <ksmedia.h>
+#include <io.h>
 #include <wrl/client.h>
 #pragma comment(lib, "ole32")
 #pragma comment(lib, "avrt")
 using Microsoft::WRL::ComPtr;
 
+HANDLE file_open(const std::wstring &w, DWORD access, DWORD how);        // files.cpp
 namespace {
 struct Out {
     int format, rate, channels; u32 frame, size, step; FileP file;
     std::mutex lock; std::vector<u8> queue; u32 head = 0, used = 0;              // a ring
     bool playing = false, started = false; std::atomic<bool> over = false; std::atomic<u32> beyond = 0;        // started: the queue has been full once. beyond: microseconds from the queue to the ear
     HANDLE wake = CreateEventW(0, 0, 0, 0);
-    struct { std::wstring name; u64 played = 0, missing = 0, holes = 0, last = 0; double power = 0; bool hole = false; std::string list; } stats;
+    struct { std::wstring name; u64 played = 0, missing = 0, holes = 0, last = 0; double power = 0; bool hole = false; std::string list; FILE *file = nullptr; } stats;
 };
 bool background() { static bool b = GetEnvironmentVariableW(L"CIDER_BACKGROUND", 0, 0) != 0; return b; }
 std::wstring variable(const wchar_t *name) { wchar_t v[MAX_PATH]; DWORD n = GetEnvironmentVariableW(name, v, MAX_PATH); return n && n < MAX_PATH ? std::wstring(v, n) : L""; }
@@ -34,7 +36,7 @@ void count(Out &o, const u8 *p, u32 n, u32 got) {
     s.hole = got < n;
     if (o.format == SOUND_FLOAT) for (u32 i = 0; i < got; i++) { float v = ((const float *)(p + (size_t)i * o.frame))[0]; s.power += v * v; } else if (o.format == SOUND_S16) for (u32 i = 0; i < got; i++) { float v = ((const short *)(p + (size_t)i * o.frame))[0] / 32768.f; s.power += v * v; }
     if ((u64)now == s.last) return; s.last = (u64)now;
-    if (FILE *f = _wfopen(s.name.c_str(), L"w")) { fprintf(f, "{\"seconds\":%.2f,\"loudness\":%.4f,\"holes\":%llu,\"missing_ms\":%.1f,\"rate\":%d,\"when\":[%s]}", (double)s.played / o.rate, s.played ? sqrt(s.power / s.played) : 0, s.holes, s.missing * 1000.0 / o.rate, o.rate, s.list.c_str()); fclose(f); }
+    if (FILE *f = s.file) { rewind(f); fprintf(f, "{\"seconds\":%.2f,\"loudness\":%.4f,\"holes\":%llu,\"missing_ms\":%.1f,\"rate\":%d,\"when\":[%s]}", (double)s.played / o.rate, s.played ? sqrt(s.power / s.played) : 0, s.holes, s.missing * 1000.0 / o.rate, o.rate, s.list.c_str()); fflush(f); }      // (it only gets longer)
 }
 
 // The next `n` frames for the output; what is missing is silence. Tells the writer when there is room again.
@@ -131,6 +133,7 @@ u64 sound_call(u32 what, u64 argument) {
         auto o = std::make_shared<Out>(); o->format = s.format; o->rate = s.rate; o->channels = s.channels; o->frame = bytes * s.channels; o->size = std::max<u32>(s.size / o->frame, 64) * o->frame; o->step = std::clamp<u32>(s.step, 1, o->size); o->queue.resize(o->size);
         o->file = io_event(); s.fd = fd_put(o->file, true); u64 id; { std::lock_guard g(outs_lock); outs[id = ++last] = o; }
         if (std::wstring v = variable(L"CIDER_SOUND_STATS"); !v.empty()) o->stats.name = v + L"-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(id) + L".json";
+        if (!o->stats.name.empty()) if (HANDLE h = file_open(o->stats.name, GENERIC_WRITE, CREATE_ALWAYS); h != INVALID_HANDLE_VALUE) o->stats.file = _fdopen(_open_osfhandle((intptr_t)h, 0), "w");      // here, as the thread that counts may ask the server nothing
         { IoLock io; o->file->count = 1; io_ready(*o->file); }                                                              // there is room from the start
         CloseHandle(CreateThread(0, 0, run, new std::shared_ptr<Out>(o), 0, 0)); return id;
     }

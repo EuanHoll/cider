@@ -1,8 +1,9 @@
 // Files: Linux file system calls on NTFS. The Mac root "/" is a Windows folder.
-#include "host.h"
+#include "share.h"
 void (*where_from)(); void (*fault_report)(CONTEXT *, u64);
 #include <winioctl.h>
 #include <bcrypt.h>
+#include <unordered_set>
 #pragma comment(lib, "bcrypt.lib")
 
 std::wstring root, outside_root;
@@ -16,9 +17,33 @@ enum { O_WRONLY_ = 1, O_RDWR_ = 2, O_CREAT_ = 0100, O_EXCL_ = 0200, O_TRUNC_ = 0
        O_DIRECTORY_ = 0200000, O_NOFOLLOW_ = 0400000, O_CLOEXEC_ = 02000000, O_PATH_ = 010000000 };
 constexpr int AT_FDCWD_ = -100;
 
+// ---- what is done to files by their names. A process that is shut in (sandbox.cpp) may not; the server does it for it, if it may ----
+extern bool boxed; i64 broker(u32 what, const std::wstring &w, u64 x, u64 y, u64 z, u64 buffer, u64 *out);     // = Windows error
+static std::atomic<u32> folder_changes{0};           // this process has made, moved or removed something
+static bool changed(bool ok) { if (ok) folder_changes++; return ok; }
+static bool asked(i64 error) { if (error) SetLastError((DWORD)error); return !error; }
+enum { ASK, THERE, NAMED, MISSING }; static int from_list(const std::wstring &w, FileInfo &i); static bool listed_full(const std::wstring &w);
+static HANDLE win_open(const std::wstring &w, DWORD access, DWORD how, DWORD flags) {
+    if (!boxed) return CreateFileW(w.c_str(), access, 7, 0, how, flags, 0); u64 o[4]; if (FileInfo i; how == OPEN_EXISTING && from_list(w, i) == MISSING) return SetLastError(ERROR_FILE_NOT_FOUND), INVALID_HANDLE_VALUE; bool ok = asked(broker(F_OPEN, w, access, how, flags, 0, o)); if (how != OPEN_EXISTING) folder_changes++; return ok ? (HANDLE)o[0] : INVALID_HANDLE_VALUE;
+}
+HANDLE file_open(const std::wstring &w, DWORD access, DWORD how) { return win_open(w, access, how, 0); }
+Known *known_files; static KnownFile *known(const std::wstring &w) { if (!known_files) return nullptr; if (w.starts_with(L"\\\\?\\")) return known_files->find(w, Known::hash(w)); std::wstring x = L"\\\\?\\" + w; return known_files->find(x, Known::hash(x)); }      // what the server told somebody before
+// That something is a folder is asked again and again, on the way to each file in it; for a moment the last answers do, until this process moves or removes something.
+static struct { std::mutex lock; std::unordered_map<std::wstring, DWORD> is; u32 changes = 0; u64 when = 0; } folders;
+static DWORD folder_known(const std::wstring &w, DWORD told = 0) {
+    std::lock_guard g(folders.lock); u64 now = GetTickCount64(); if (folders.changes != folder_changes || now - folders.when > 300) folders.is.clear(), folders.changes = folder_changes, folders.when = now;
+    if (told) { if (told & FILE_ATTRIBUTE_DIRECTORY && !(told & FILE_ATTRIBUTE_REPARSE_POINT)) folders.is[w] = told; return 0; } auto f = folders.is.find(w); return f == folders.is.end() ? 0 : f->second;
+}
+static DWORD win_attributes(const std::wstring &w) { if (!boxed) return GetFileAttributesW(w.c_str()); if (auto *k = known(w)) return k->error ? SetLastError(k->error), INVALID_FILE_ATTRIBUTES : k->i.attributes; if (DWORD a = folder_known(w)) return a; FileInfo i; if (int l = from_list(w, i)) return l == MISSING ? SetLastError(ERROR_FILE_NOT_FOUND), INVALID_FILE_ATTRIBUTES : i.attributes; u64 o[4]; if (!asked(broker(F_ATTRIBUTES, w, 0, 0, 0, 0, o))) return INVALID_FILE_ATTRIBUTES; folder_known(w, (DWORD)o[0]); return (DWORD)o[0]; }
+static bool win_set_attributes(const std::wstring &w, DWORD a) { return boxed ? changed(asked(broker(F_SET_ATTRIBUTES, w, a, 0, 0, 0, 0))) : SetFileAttributesW(w.c_str(), a); }
+bool win_remove(const std::wstring &w, bool folder) { if (boxed && folder && listed_full(w)) return SetLastError(ERROR_DIR_NOT_EMPTY), false; return boxed ? changed(asked(broker(F_REMOVE, w, folder, 0, 0, 0, 0))) : folder ? RemoveDirectoryW(w.c_str()) : DeleteFileW(w.c_str()); }
+static bool win_move(const std::wstring &a, const std::wstring &b, bool replace) { return boxed ? changed(asked(broker(F_MOVE, a, (u64)b.data(), b.size() * 2, replace, 0, 0))) : MoveFileExW(a.c_str(), b.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0); }
+bool win_folder(const std::wstring &w) { return boxed ? changed(asked(broker(F_FOLDER, w, 0, 0, 0, 0, 0))) : CreateDirectoryW(w.c_str(), 0); }
+static bool win_hard_link(const std::wstring &at, const std::wstring &from) { return boxed ? changed(asked(broker(F_HARD_LINK, at, (u64)from.data(), from.size() * 2, 0, 0, 0))) : CreateHardLinkW(at.c_str(), from.c_str(), 0); }
+
 // Windows' virus scanner looks through a file when it is opened for the first time after a change: about a second for 1 MB of
 // HTML, while the page that needs it from the cache waits. So we open what went into the cache once, soon after, in the background.
-static void open_ahead(HANDLE h) {
+void open_ahead(HANDLE h) {
     static Lock lock; static std::deque<HANDLE> todo; static CONDITION_VARIABLE more = CONDITION_VARIABLE_INIT;
     AcquireSRWLockExclusive(&lock); todo.push_back(h); ReleaseSRWLockExclusive(&lock); WakeConditionVariable(&more);
     static HANDLE thread = CreateThread(0, 1 << 16, [](void *) -> DWORD {
@@ -29,7 +54,7 @@ static void open_ahead(HANDLE h) {
 }
 
 File::~File() {
-    LARGE_INTEGER bytes; if (kind == Disk && flags & 3 && h != INVALID_HANDLE_VALUE && !borrowed && path.find("/WebKitCache/") != path.npos && GetFileSizeEx(h, &bytes) && bytes.QuadPart > 65536) { open_ahead(h); h = INVALID_HANDLE_VALUE; }
+    LARGE_INTEGER bytes; if (kind == Disk && flags & 3 && h != INVALID_HANDLE_VALUE && !borrowed && path.find("/WebKitCache/") != path.npos && GetFileSizeEx(h, &bytes) && bytes.QuadPart > 65536) { if (boxed) broker(F_AGAIN, L"", (u64)h, 0, 0, 0, 0); else { open_ahead(h); h = INVALID_HANDLE_VALUE; } }
     if (h != INVALID_HANDLE_VALUE && !borrowed) CloseHandle(h);
     io_forget(*this); if (on_close) on_close();
     if (section) CloseHandle(section);
@@ -101,8 +126,9 @@ static std::string name_from_wide(const wchar_t *p, size_t n) {
     for (auto &c : w) if (c > 0xf000 && c < 0xf080) c = (wchar_t)(c - 0xf000);
     return wide_to_utf8(w);
 }
+extern u32 box_kind;
 std::string user_name() {                        // the Mac account: the Windows name in plain letters
-    wchar_t w[257]; DWORD n = 257; std::string s; if (GetUserNameW(w, &n)) for (wchar_t *p = w; *p; p++) if (iswascii(*p) && iswalnum(*p)) s += (char)towlower(*p);
+    wchar_t w[257]; DWORD n = 257; std::string s; if (box_kind ? GetEnvironmentVariableW(L"CIDER_USER", w, 257) : GetUserNameW(w, &n)) for (wchar_t *p = w; *p; p++) if (iswascii(*p) && iswalnum(*p)) s += (char)towlower(*p);
     return s.empty() || isdigit((u8)s[0]) || s == "root" ? "user" : s;
 }
 std::wstring to_windows(const std::string &mac) {
@@ -130,11 +156,10 @@ std::string from_windows(std::wstring w) {
 }
 
 static HANDLE open_reparse(const std::wstring &w) {
-    return CreateFileW(w.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING,
-                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, 0);
+    return win_open(w, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
 }
 // Symlinks are the reparse points WSL makes (they need no special right); the target is plain UTF-8.
-static bool read_link(HANDLE h, std::string &target) {
+bool read_link(HANDLE h, std::string &target) {
     union { REPARSE_GUID_DATA_BUFFER align; u8 b[MAXIMUM_REPARSE_DATA_BUFFER_SIZE]; } u; DWORD n;
     if (!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, 0, 0, &u, sizeof u, &n, 0) || n < 8) return false;
     u32 tag = *(u32 *)u.b; u16 len = *(u16 *)(u.b + 4);
@@ -148,6 +173,7 @@ static bool read_link(HANDLE h, std::string &target) {
     return false;
 }
 static bool make_link(const std::wstring &at, const std::string &target) {
+    if (boxed) { asked(broker(F_LINK, at, 0, 0, 0, 0, 0)); return false; }
     HANDLE h = CreateFileW(at.c_str(), GENERIC_WRITE, 0, 0, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, 0);
     if (h == INVALID_HANDLE_VALUE) return false;
     std::vector<u8> b(12 + target.size());
@@ -167,10 +193,12 @@ static u64 link_cache_time; static LONG link_cache_version;
 static std::unordered_map<std::string, std::string> link_cache;     // path -> target, "" = exists and is no link
 static std::map<std::string, std::string> made_up_links; // links that exist only for the program
 static volatile LONG *links_version() {
-    static volatile LONG own; static volatile LONG *v = [] { HANDLE s = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 4096, L"Local\\cider-links"); void *p = s ? MapViewOfFile(s, FILE_MAP_WRITE, 0, 0, 0) : nullptr; return p ? (volatile LONG *)p : &own; }();
+    static volatile LONG own; static volatile LONG *v = [] { HANDLE s = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 4096, L"Local\\cider-links"); void *p = s ? MapViewOfFile(s, box_kind ? FILE_MAP_READ : FILE_MAP_WRITE, 0, 0, 0) : nullptr; if (box_kind) CloseHandle(s); return p ? (volatile LONG *)p : &own; }();
     return v;
 }
-static void cache_forget() { InterlockedIncrement(links_version()); }
+static void cache_forget() { if (!box_kind) InterlockedIncrement(links_version()); }      // else the server did it
+void links_changed() { cache_forget(); }
+void files_ready() { to_windows("/"); links_version(); }    // what is asked of Windows once, before this process may ask nothing any more
 // Is there something at this path (whose folder has no links in it), and where does it point if it is a link?
 static bool look(const std::string &full, std::string &target, bool *file = nullptr) {
     {
@@ -178,8 +206,8 @@ static bool look(const std::string &full, std::string &target, bool *file = null
         if (version != link_cache_version || now - link_cache_time > 1000000000) link_cache.clear(), link_cache_time = now, link_cache_version = version;
         if (auto it = link_cache.find(full); it != link_cache.end()) { target = it->second; return true; }
     }
-    LONG version = *links_version(); std::wstring w = to_windows(full); DWORD attr = GetFileAttributesW(w.c_str()); if (attr == INVALID_FILE_ATTRIBUTES) return false;
-    if (attr & FILE_ATTRIBUTE_REPARSE_POINT) { HANDLE h = open_reparse(w); if (h != INVALID_HANDLE_VALUE) { read_link(h, target); CloseHandle(h); } }
+    LONG version = *links_version(); std::wstring w = to_windows(full); DWORD attr = win_attributes(w); if (attr == INVALID_FILE_ATTRIBUTES) return false;
+    if (KnownFile *k = boxed && attr & FILE_ATTRIBUTE_REPARSE_POINT ? known(w) : nullptr) target.assign(k->link(), k->target); else if (attr & FILE_ATTRIBUTE_REPARSE_POINT) { HANDLE h = open_reparse(w); if (h != INVALID_HANDLE_VALUE) { read_link(h, target); CloseHandle(h); } }
     else if (file && !(attr & FILE_ATTRIBUTE_DIRECTORY)) *file = true;
     std::lock_guard g(cache_lock); if (version == link_cache_version) link_cache[full] = target;
     return true;
@@ -212,6 +240,11 @@ static int resolve(std::string path, bool follow, std::string &out) {
     }
     if (out.empty()) out = "/";
     return 0;
+}
+// Sandbox extensions: (1, Mac path, may be written, process or 0, 32 letters) | (2, letters) | (3, number)
+i64 box_call(u32 what, const u64 *a) {
+    if (what == 1) { std::string path; if (resolve((char *)a[0], true, path)) return -E_NOENT; std::wstring w = to_windows(path); return server(H_TOKEN, {T_ISSUE, (u64)w.data(), w.size() * 2, a[1], a[2], a[3]}); }
+    return what == 2 ? server(H_TOKEN, {T_CONSUME, a[0]}) : what == 3 ? server(H_TOKEN, {T_RELEASE, a[0]}) : -E_INVAL;
 }
 static int at_path(int dirfd, const char *p, std::string &abs) {
     if (p) trace("      path %s\n", p);
@@ -256,7 +289,7 @@ int path_expand(void *args) {
 
 std::string cwd_get() { return cwd; }
 int cwd_set(const std::string &p) {
-    DWORD at = GetFileAttributesW(to_windows(p).c_str()); if (at == INVALID_FILE_ATTRIBUTES) return E_NOENT; if (!(at & FILE_ATTRIBUTE_DIRECTORY)) return E_NOTDIR;
+    DWORD at = win_attributes(to_windows(p)); if (at == INVALID_FILE_ATTRIBUTES) return E_NOENT; if (!(at & FILE_ATTRIBUTE_DIRECTORY)) return E_NOTDIR;
     cwd = p; return 0;
 }
 int umask_set(int m) { int was = umask_; if (m >= 0) umask_ = m; return was; }
@@ -295,7 +328,7 @@ FileP open_mac(const std::string &given, int flags, int mode, int &err) {
     if ((err = resolve(given, !(flags & O_NOFOLLOW_) && !((flags & O_CREAT_) && (flags & O_EXCL_)), path))) return nullptr;
     if (path.ends_with("/etc/resolv.conf")) return text_file(path, inet_resolv_conf());
     std::wstring w = to_windows(path);
-    DWORD attr = GetFileAttributesW(w.c_str());
+    DWORD attr = win_attributes(w);
     bool exists = attr != INVALID_FILE_ATTRIBUTES, dir = exists && (attr & FILE_ATTRIBUTE_DIRECTORY);
     if (exists && (flags & O_CREAT_) && (flags & O_EXCL_)) { err = E_EXIST; return nullptr; }
     if (exists && (attr & FILE_ATTRIBUTE_REPARSE_POINT) && !(flags & O_PATH_)) { std::string t; HANDLE h = open_reparse(w); bool link = read_link(h, t); CloseHandle(h); if (link) { err = E_LOOP; return nullptr; } }
@@ -306,8 +339,7 @@ FileP open_mac(const std::string &given, int flags, int mode, int &err) {
                  acc == O_WRONLY_ ? GENERIC_WRITE | FILE_READ_ATTRIBUTES : acc == O_RDWR_ ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ;
     DWORD how = flags & O_CREAT_ ? (flags & O_EXCL_ ? CREATE_NEW : flags & O_TRUNC_ ? CREATE_ALWAYS : OPEN_ALWAYS) : flags & O_TRUNC_ && acc ? TRUNCATE_EXISTING : OPEN_EXISTING;
     if (how == CREATE_ALWAYS && exists) how = TRUNCATE_EXISTING;
-    HANDLE h = CreateFileW(w.c_str(), want, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, how,
-                           FILE_FLAG_BACKUP_SEMANTICS | (flags & O_PATH_ ? FILE_FLAG_OPEN_REPARSE_POINT : 0), 0);
+    HANDLE h = win_open(w, want, how, FILE_FLAG_BACKUP_SEMANTICS | (flags & O_PATH_ ? FILE_FLAG_OPEN_REPARSE_POINT : 0));
     if (h == INVALID_HANDLE_VALUE) { err = errno_of(GetLastError()); return nullptr; }
     auto f = pseudo(dir ? File::Dir : File::Disk, path, flags);
     f->h = h;
@@ -321,6 +353,7 @@ FileP memory_object(u64 size) {                         // what memfd_create() a
     static std::atomic<u32> next; auto f = std::make_shared<File>(); f->kind = File::Mem; f->path = "/memfd:shared"; f->flags = 2; f->id = (u64)my_pid << 32 | 0x80000000 | ++next; f->size = size;
     f->section = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_EXECUTE_READWRITE, (DWORD)(size >> 32), (DWORD)size, 0); return f->section ? f : nullptr;
 }
+FileP memory_file(const char *name) { auto f = std::make_shared<File>(); f->kind = File::Mem; f->path = std::string("/memfd:") + name; f->flags = 2; static std::atomic<u32> next; f->id = (u64)my_pid << 32 | ++next; return f; }      // empty as yet
 i64 file_read(File &f, void *buf, u64 n, i64 off) {
     if (n > 0x7ffff000) n = 0x7ffff000;
     DWORD got = 0;
@@ -336,8 +369,8 @@ i64 file_read(File &f, void *buf, u64 n, i64 off) {
         u64 at = off < 0 ? f.count : off;
         if (at >= f.size) return 0;
         n = std::min(n, f.size - at);
-        void *v = MapViewOfFile(f.section, FILE_MAP_READ, 0, 0, 0); if (!v) return -E_NOMEM;
-        memcpy(buf, (char *)v + at, n); UnmapViewOfFile(v);
+        void *v = MapViewOfFile(f.section, FILE_MAP_READ, (DWORD)(at >> 32), (DWORD)at & ~0xffffu, (at & 0xffff) + n); if (!v) return -E_NOMEM;
+        memcpy(buf, (char *)v + (at & 0xffff), n); UnmapViewOfFile(v);
         if (off < 0) f.count += n;
         return n;
     }
@@ -368,8 +401,8 @@ static i64 file_write(File &f, const void *buf, u64 n, i64 off) {
         std::lock_guard g(f.lock);
         u64 at = off < 0 ? f.count : off;
         if (at + n > f.size) return -E_INVAL;
-        void *v = MapViewOfFile(f.section, FILE_MAP_WRITE, 0, 0, 0); if (!v) return -E_NOMEM;
-        memcpy((char *)v + at, buf, n); UnmapViewOfFile(v);
+        void *v = MapViewOfFile(f.section, FILE_MAP_WRITE, (DWORD)(at >> 32), (DWORD)at & ~0xffffu, (at & 0xffff) + n); if (!v) return -E_NOMEM;
+        memcpy((char *)v + (at & 0xffff), buf, n); UnmapViewOfFile(v);
         if (off < 0) f.count += n;
         return n;
     }
@@ -414,12 +447,53 @@ static int stat_handle(HANDLE h, LinuxStat *s) {
     s->ctime = s->mtime; s->ctime_ns = s->mtime_ns;
     return 0;
 }
+// After the state of a file Darling asks for a Mac flag of it, which hardly any file has. The server says so with the state: a request less, or two.
+static thread_local struct { std::wstring file; bool bare; u32 changes; u64 when; } just_seen; static std::atomic<u32> attribute_changes{0};
+static void folder_bare(const std::wstring &w, u32 changes);
+static bool ask_info(const std::wstring &w, FileInfo &i) { u64 o[4] = {}; u32 changes = attribute_changes; if (!asked(broker(F_INFO, w, 0, 0, 0, (u64)&i, o))) return false; folder_known(w, i.attributes); just_seen.bare = o[1]; if (o[1] && i.attributes & FILE_ATTRIBUTE_DIRECTORY) folder_bare(w, changes); if (o[1]) just_seen.file = w, just_seen.changes = changes, just_seen.when = clock_ns(1); return true; }
+// When a new site is opened, WebKit looks at every file of its cache and through the folders of every site that ever kept something: thousands of names one after the other, and a request for each would take
+// most of a second. A folder's list has nearly all that is asked. So it is read when a second thing in it is asked for, or kept when WebKit reads it itself, and answers for a moment, until this process
+// (nobody else writes there) makes, moves, removes or stamps something. What a list does not tell: how many links a file has, which matters for the blobs, and how large a file is that is being written.
+struct Listed { bool read = false; u64 when = 0; std::unordered_map<std::wstring, FileInfo> files; };
+static struct { std::mutex lock; u32 changes = 0, attributes = 0; std::unordered_map<std::wstring, Listed> of; std::unordered_set<std::wstring> bare, big; } lists;      // bare: folders without attributes, until this process gives something one; big: read once and never again, as each change would make it be read anew
+static int listable(const std::wstring &folder) {       // 1: records of the cache, 2: what sites have stored
+    if (box_kind != BOX_NETWORK) return 0; if (size_t in = folder.find(L"\\WebKitCache\\"); in != folder.npos) return folder.find(L"\\Records", in) != folder.npos;
+    for (const wchar_t *t : {L"\\WebsiteData", L"\\WebKit\\CacheStorage", L"\\Databases\\___IndexedDB"}) if (folder.find(t) != folder.npos) return 2; return 0;
+}
+static Listed *list_of(const std::wstring &folder) {     // with the lock
+    u64 now = clock_ns(1); if (lists.changes != folder_changes || lists.of.size() > 8192) lists.of.clear(), lists.changes = folder_changes;
+    auto l = lists.of.find(folder); if (l == lists.of.end()) return nullptr; if (now - l->second.when > 500000000) { lists.of.erase(l); return nullptr; } return &l->second;
+}
+static void list_add(Listed &l, FILE_ID_BOTH_DIR_INFO *e, u32 volume) {
+    FileInfo x = {(u64)e->FileId.QuadPart, 0, {(DWORD)e->LastAccessTime.LowPart, (DWORD)e->LastAccessTime.HighPart}, {(DWORD)e->LastWriteTime.LowPart, (DWORD)e->LastWriteTime.HighPart}, 0, 0, (u64)e->EndOfFile.QuadPart, e->FileAttributes, 0, 1}; x.volume = volume; l.files[std::wstring(e->FileName, e->FileNameLength / 2)] = x;
+}
+static u32 volume_of(HANDLE h) { BY_HANDLE_FILE_INFORMATION f = {}; GetFileInformationByHandle(h, &f); return f.dwVolumeSerialNumber; }
+static void list_keep(const std::wstring &folder, Listed &&l, u32 changes) { std::lock_guard g(lists.lock); list_of(folder); if (changes == lists.changes) l.read = true, lists.of[folder] = std::move(l); }     // `changes`: from before it was read
+static bool listed_full(const std::wstring &w) { if (listable(w) != 2) return false; std::lock_guard g(lists.lock); auto *l = list_of(w); return l && l->read && l->files.size() > 2; }      // . and ..
+static bool bare_there() {                              // with the lock
+    if (lists.attributes != attribute_changes || lists.bare.size() > 65536) lists.bare.clear(), lists.attributes = attribute_changes; return true; }
+static void folder_bare(const std::wstring &w, u32 changes) { if (listable(w) != 2) return; std::lock_guard g(lists.lock); if (bare_there() && changes == lists.attributes) lists.bare.insert(w); }
+static int from_list(const std::wstring &w, FileInfo &i) {
+    size_t cut = w.rfind(L'\\'); if (box_kind != BOX_NETWORK || cut == w.npos || w.find(L':', 7) != w.npos) return ASK; std::wstring folder = w.substr(0, cut), name = w.substr(cut + 1); int kind = listable(folder); if (!kind) return ASK;
+    std::lock_guard g(lists.lock); if (lists.big.contains(folder)) return ASK; Listed *l = list_of(folder); if (!l) { l = &lists.of[folder]; l->when = clock_ns(1); if (kind != 2 || name != L"origin") return ASK; }      // only for who asks for a second one there, which is certain for this name
+    if (!l->read) {
+        u64 o[4]; Listed n; n.when = clock_ns(1); if (broker(F_OPEN, folder, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0, o)) return ASK; HANDLE h = (HANDLE)o[0]; u32 volume = volume_of(h);
+        std::vector<u64> b(8192); FILE_INFO_BY_HANDLE_CLASS c = FileIdBothDirectoryRestartInfo;
+        for (; GetFileInformationByHandleEx(h, c, b.data(), (DWORD)b.size() * 8); c = FileIdBothDirectoryInfo) for (auto *e = (FILE_ID_BOTH_DIR_INFO *)b.data();; e = (FILE_ID_BOTH_DIR_INFO *)((u8 *)e + e->NextEntryOffset)) { list_add(n, e, volume); if (!e->NextEntryOffset) break; }
+        bool all = GetLastError() == ERROR_NO_MORE_FILES; CloseHandle(h); if (!all || lists.changes != folder_changes) return ASK; if (kind == 2 && n.files.size() > 500) { if (lists.big.size() < 4096) lists.big.insert(folder); lists.of.erase(folder); return ASK; } n.read = true; *l = std::move(n);
+    }
+    auto f = l->files.find(name); if (f == l->files.end()) return MISSING; i = f->second; if (i.attributes & FILE_ATTRIBUTE_REPARSE_POINT) return ASK;
+    if (i.attributes & FILE_ATTRIBUTE_DIRECTORY) { if (kind != 2) return ASK; if (!bare_there() || !lists.bare.contains(w)) return NAMED; } else if (kind == 2 ? name != L"origin" && name != L"salt" : name.ends_with(L"-blob")) return NAMED;     // these two are written once
+    just_seen.bare = true; just_seen.file = w; just_seen.changes = attribute_changes; just_seen.when = clock_ns(1); return THERE;      // (WebKit gives them no attributes)
+}
 // The same with one call to Windows instead of four; false for links and where Windows is too old for it.
 static bool stat_name(const std::wstring &w, LinuxStat *s, int &error) {
-    struct Info { u64 id, created; FILETIME read, written; u64 changed, allocated, size; u32 attributes, tag, links, device, traits, none; u64 volume; u8 id128[16]; } i;
+    FileInfo i;
     static auto get = (BOOL (WINAPI *)(const wchar_t *, int, void *, u32))GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "GetFileInformationByName");
-    if (!get) return false;
-    if (!get(w.c_str(), 3, &i, sizeof i)) { DWORD e = GetLastError(); if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) return false; error = E_NOENT; return true; }
+    if (!get && !boxed) return false;
+    int listed = boxed ? from_list(w, i) : ASK; if (listed == MISSING) { error = E_NOENT; return true; }
+    if (KnownFile *k = boxed ? known(w) : nullptr; k && k->whole) { if (k->error) { error = E_NOENT; return true; } i = k->i; }
+    else if (!(boxed ? listed == THERE || ask_info(w, i) : get(w.c_str(), 3, &i, sizeof i))) { DWORD e = GetLastError(); if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) return false; error = E_NOENT; return true; }
     if (i.attributes & FILE_ATTRIBUTE_REPARSE_POINT) return false;
     bool dir = i.attributes & FILE_ATTRIBUTE_DIRECTORY; memset(s, 0, sizeof *s); s->dev = (u32)i.volume; s->ino = i.id; s->nlink = dir ? 2 : i.links; s->size = dir ? 4096 : i.size;
     s->mode = dir ? 040755 : 0100000 | (i.attributes & FILE_ATTRIBUTE_READONLY ? 0555 : 0755); s->uid = 501; s->gid = 20; s->blksize = 4096; s->blocks = (s->size + 511) / 512;
@@ -457,16 +531,17 @@ static int stat_path(int dirfd, const char *p, int flags, LinuxStat *s) {
 
 static void list_dir(File &f) {
     alignas(8) u8 buf[65536];
-    f.entries.clear(); f.entry = 0;
+    f.entries.clear(); f.entry = 0; std::wstring w = boxed ? to_windows(f.path) : L""; bool keep = boxed && listable(w) == 2; Listed l; u32 changes = folder_changes, volume = keep ? volume_of(f.h) : 0; l.when = clock_ns(1);
     FILE_INFO_BY_HANDLE_CLASS c = FileIdBothDirectoryRestartInfo;
     while (GetFileInformationByHandleEx(f.h, c, buf, sizeof buf)) {
         c = FileIdBothDirectoryInfo;
         for (auto *e = (FILE_ID_BOTH_DIR_INFO *)buf;; e = (FILE_ID_BOTH_DIR_INFO *)((u8 *)e + e->NextEntryOffset)) {
             bool link = (e->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && (e->EaSize == IO_REPARSE_TAG_LX_SYMLINK || e->EaSize == IO_REPARSE_TAG_SYMLINK);
-            f.entries.push_back({name_from_wide(e->FileName, e->FileNameLength / 2), {(u64)e->FileId.QuadPart, (u8)(link ? 10 : e->FileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 4 : 8)}});
+            f.entries.push_back({name_from_wide(e->FileName, e->FileNameLength / 2), {(u64)e->FileId.QuadPart, (u8)(link ? 10 : e->FileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 4 : 8)}}); if (keep) list_add(l, e, volume);
             if (!e->NextEntryOffset) break;
         }
     }
+    if (keep && GetLastError() == ERROR_NO_MORE_FILES) list_keep(w, std::move(l), changes);
 }
 
 struct IoVec { void *p; u64 n; };
@@ -489,13 +564,13 @@ void files_init(bool top) {
 
 static i64 remove_path(const std::string &path, bool dir) {
     std::wstring w = to_windows(path);
-    DWORD attr = GetFileAttributesW(w.c_str());
+    DWORD attr = win_attributes(w);
     if (attr == INVALID_FILE_ATTRIBUTES) return -E_NOENT;
     bool is_dir = (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
     if (dir && !is_dir) return -E_NOTDIR;
     if (!dir && is_dir) return -E_PERM;
-    if (attr & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(w.c_str(), attr & ~FILE_ATTRIBUTE_READONLY);
-    if (!(dir ? RemoveDirectoryW(w.c_str()) : DeleteFileW(w.c_str()))) return -errno_of(GetLastError());
+    if (attr & FILE_ATTRIBUTE_READONLY) win_set_attributes(w, attr & ~FILE_ATTRIBUTE_READONLY);
+    if (!win_remove(w, dir)) return -errno_of(GetLastError());
     if (attr & FILE_ATTRIBUTE_REPARSE_POINT) cache_forget();
     return 0;
 }
@@ -507,14 +582,15 @@ static std::wstring stream_of(const std::wstring &file, const char *name) {
     for (const u8 *c = (const u8 *)name; *c; c++) if (*c < 32 || *c > 126 || strchr("%:/\\*?\"<>|", *c)) { snprintf(hex, 4, "%%%02X", *c); for (char *h = hex; *h; h++) w += *h; } else w += *c;
     return w;
 }
-static HANDLE stream_open(const std::wstring &w, DWORD access, DWORD how) { return CreateFileW(w.c_str(), access, 7, 0, how, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, 0); }
+static HANDLE stream_open(const std::wstring &w, DWORD access, DWORD how) { return win_open(w, access, how, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT); }
 static i64 stream_error(const std::wstring &file) {          // no file, or only no such attribute
     DWORD e = GetLastError(); if (e != ERROR_FILE_NOT_FOUND) return -errno_of(e);
-    return GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES ? -E_NOENT : -E_NODATA;
+    return win_attributes(file) == INVALID_FILE_ATTRIBUTES ? -E_NOENT : -E_NODATA;
 }
 static void stream_quietly(HANDLE h) { FILETIME keep = {0xffffffff, 0xffffffff}; SetFileTime(h, 0, 0, &keep); }     // the file's own time stays
 static i64 attribute_set(const std::wstring &file, const char *name, const void *p, u64 n, int flags) {
-    if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) return -E_NOENT;     // else Windows makes the file
+    attribute_changes++;
+    if (win_attributes(file) == INVALID_FILE_ATTRIBUTES) return -E_NOENT;     // else Windows makes the file
     HANDLE h = stream_open(stream_of(file, name), GENERIC_WRITE | FILE_WRITE_ATTRIBUTES, flags & 1 ? CREATE_NEW : flags & 2 ? OPEN_EXISTING : OPEN_ALWAYS);
     if (h == INVALID_HANDLE_VALUE) return flags & 1 && GetLastError() == ERROR_FILE_EXISTS ? -E_EXIST : stream_error(file);
     stream_quietly(h); vm_touch(p, n); DWORD done; i64 r = WriteFile(h, p, (DWORD)n, &done, 0) && SetEndOfFile(h) ? 0 : -errno_of(GetLastError()); CloseHandle(h);
@@ -523,27 +599,29 @@ static i64 attribute_set(const std::wstring &file, const char *name, const void 
     return r;
 }
 static i64 attribute_get(const std::wstring &file, const char *name, void *p, u64 n) {
+    if (auto *k = known(file); k && k->bare) return -E_NODATA; if (boxed && just_seen.bare && clock_ns(1) - just_seen.when < 2000000 && just_seen.changes == attribute_changes && just_seen.file == file) return -E_NODATA;
     HANDLE h = stream_open(stream_of(file, name), GENERIC_READ, OPEN_EXISTING); if (h == INVALID_HANDLE_VALUE) return stream_error(file);
     LARGE_INTEGER size{}; GetFileSizeEx(h, &size); DWORD done = 0; i64 r = size.QuadPart;
     if (n && (u64)r > n) r = -E_RANGE; else if (n && (vm_touch(p, r), !ReadFile(h, p, (DWORD)r, &done, 0))) r = -errno_of(GetLastError());
     CloseHandle(h); return r;
 }
 static i64 attribute_list(const std::wstring &file, char *p, u64 n) {
-    if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) return -E_NOENT;
-    WIN32_FIND_STREAM_DATA d; std::string all; size_t skip = 1 + wcslen(STREAM); HANDLE h = FindFirstStreamW(file.c_str(), FindStreamInfoStandard, &d, 0);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (wcsncmp(d.cStreamName + 1, STREAM, skip - 1)) continue;
-            for (wchar_t *c = d.cStreamName + skip; *c && *c != ':'; c++) if (*c == '%') { wchar_t x[3] = {c[1], c[2]}; all += (char)wcstoul(x, 0, 16); c += 2; } else all += (char)*c;
-            all += '\0';
-        } while (FindNextStreamW(h, &d));
-        FindClose(h);
+    if (auto *k = known(file); k && k->bare) return 0;
+    HANDLE h = win_open(file, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT); if (h == INVALID_HANDLE_VALUE) return -errno_of(GetLastError());
+    std::string all; size_t skip = 1 + wcslen(STREAM); std::vector<u64> room(512); bool ok;
+    while (!(ok = GetFileInformationByHandleEx(h, FileStreamInfo, room.data(), (DWORD)room.size() * 8)) && GetLastError() == ERROR_MORE_DATA && room.size() < 1 << 20) room.resize(room.size() * 4);
+    CloseHandle(h);
+    for (auto *s = (FILE_STREAM_INFO *)room.data(); ok; s = (FILE_STREAM_INFO *)((u8 *)s + s->NextEntryOffset)) {
+        std::wstring name(s->StreamName, s->StreamNameLength / 2);
+        if (name.size() > skip && !name.compare(1, skip - 1, STREAM)) { for (size_t i = skip; i < name.size() && name[i] != ':'; i++) if (name[i] == '%') { all += (char)wcstoul(name.substr(i + 1, 2).c_str(), 0, 16); i += 2; } else all += (char)name[i]; all += '\0'; }
+        if (!s->NextEntryOffset) break;
     }
     if (n && all.size() > n) return -E_RANGE;
     if (n) memcpy(p, all.data(), all.size());
     return all.size();
 }
 static i64 attribute_remove(const std::wstring &file, const char *name) {
+    if (boxed) return win_remove(stream_of(file, name), false) ? 0 : stream_error(file);
     HANDLE h = stream_open(stream_of(file, name), DELETE | FILE_WRITE_ATTRIBUTES, OPEN_EXISTING); if (h == INVALID_HANDLE_VALUE) return stream_error(file);
     stream_quietly(h); FILE_DISPOSITION_INFO gone = {TRUE}; i64 r = SetFileInformationByHandle(h, FileDispositionInfo, &gone, sizeof gone) ? 0 : -errno_of(GetLastError()); CloseHandle(h); return r;
 }
@@ -681,13 +759,13 @@ bool files_syscall(Thread *, u32 nr, const u64 *a, i64 &ret) {
         if (!e) e = at_path(at ? (int)a[2] : AT_FDCWD_, (char *)a[at ? 3 : 1], y); if (!e) e = resolve(y, false, to);
         if (e) { ret = -e; return true; }
         bool excl = nr == 316 && (a[4] & 1);
-        std::wstring a = to_windows(from), b = to_windows(to); DWORD plain = 0; for (auto *w : {&a, &b}) if (DWORD x = GetFileAttributesW(w->c_str()); x != INVALID_FILE_ATTRIBUTES) plain |= x;
-        ret = MoveFileExW(a.c_str(), b.c_str(), excl ? 0 : MOVEFILE_REPLACE_EXISTING) ? 0 : -errno_of(GetLastError());
+        std::wstring a = to_windows(from), b = to_windows(to); DWORD plain = 0; for (auto *w : {&a, &b}) if (DWORD x = win_attributes(*w); x != INVALID_FILE_ATTRIBUTES) plain |= x;
+        ret = win_move(a, b, !excl) ? 0 : -errno_of(GetLastError());
         if (plain & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) cache_forget(); return true;
     }
     case 83: case 258: return on_path(nr == 83 ? AT_FDCWD_ : (int)a[0], a[nr == 83 ? 0 : 1], false, [&](const std::string &p) -> i64 {
         if (p.starts_with("/Users/")) for (u8 c : p) if (c < 32 || c > 126) { fprintf(stderr, "cider: process %d %s makes the folder %s\n", my_pid, exe_path.c_str(), p.c_str()); if (where_from) where_from(); break; }
-        return CreateDirectoryW(to_windows(p).c_str(), 0) ? 0 : -errno_of(GetLastError()); });
+        return win_folder(to_windows(p)) ? 0 : -errno_of(GetLastError()); });
     case 84: return on_path(AT_FDCWD_, a[0], false, [&](const std::string &p) { return remove_path(p, true); });
     case 87: return on_path(AT_FDCWD_, a[0], false, [&](const std::string &p) { return remove_path(p, false); });
     case 263: return on_path((int)a[0], a[1], false, [&](const std::string &p) { return remove_path(p, a[2] & 0x200); });
@@ -695,7 +773,7 @@ bool files_syscall(Thread *, u32 nr, const u64 *a, i64 &ret) {
         bool at = nr == 265; std::string x, y, from, to;
         int e = at_path(at ? (int)a[0] : AT_FDCWD_, (char *)a[at ? 1 : 0], x); if (!e) e = resolve(x, at && (a[4] & 0x400), from);
         if (!e) e = at_path(at ? (int)a[2] : AT_FDCWD_, (char *)a[at ? 3 : 1], y); if (!e) e = resolve(y, false, to);
-        ret = e ? -e : CreateHardLinkW(to_windows(to).c_str(), to_windows(from).c_str(), 0) ? 0 : -errno_of(GetLastError()); return true;
+        ret = e ? -e : win_hard_link(to_windows(to), to_windows(from)) ? 0 : -errno_of(GetLastError()); return true;
     }
     case 88: case 266: { const char *target = (char *)a[0]; return on_path(nr == 88 ? AT_FDCWD_ : (int)a[1], a[nr == 88 ? 1 : 2], false, [&](const std::string &p) -> i64 {
         i64 r = make_link(to_windows(p), target) ? 0 : -errno_of(GetLastError()); cache_forget(); return r; }); }
@@ -721,33 +799,34 @@ bool files_syscall(Thread *, u32 nr, const u64 *a, i64 &ret) {
         ret = std::min<u64>(t.size(), a[at + 2]); memcpy((void *)a[at + 1], t.data(), ret); return true;
     }
     case 90: case 268: return on_path(nr == 90 ? AT_FDCWD_ : (int)a[0], a[nr == 90 ? 0 : 1], true, [&](const std::string &p) -> i64 {     // chmod: only "read only" exists here
-        std::wstring w = to_windows(p); DWORD at = GetFileAttributesW(w.c_str()); if (at == INVALID_FILE_ATTRIBUTES) return -E_NOENT;
-        if (!(at & FILE_ATTRIBUTE_DIRECTORY)) SetFileAttributesW(w.c_str(), a[nr == 90 ? 1 : 2] & 0200 ? at & ~FILE_ATTRIBUTE_READONLY : at | FILE_ATTRIBUTE_READONLY);
+        std::wstring w = to_windows(p); DWORD at = win_attributes(w); if (at == INVALID_FILE_ATTRIBUTES) return -E_NOENT;
+        if (!(at & FILE_ATTRIBUTE_DIRECTORY)) win_set_attributes(w, a[nr == 90 ? 1 : 2] & 0200 ? at & ~FILE_ATTRIBUTE_READONLY : at | FILE_ATTRIBUTE_READONLY);
         return 0; });
     case 91: case 93: return on_fd([](File &) -> i64 { return 0; });     // fchmod, fchown
     case 92: case 94: ret = 0; return true;
     case 260: ret = 0; return true;
     case 95: ret = umask_; umask_ = (int)a[0]; return true;
     case 280: {                                         // utimensat
-        FileP f; int e = 0; std::string abs;
+        FileP f; int e = 0; std::string abs, path;
         auto set = [&](HANDLE h) -> i64 {
             FILETIME now, t[2]; GetSystemTimeAsFileTime(&now); t[0] = t[1] = now; i64 *ts = (i64 *)a[2]; FILETIME *p[2] = {t, t + 1};
             if (ts) for (int i = 0; i < 2; i++) {
                 if (ts[i * 2 + 1] == 0x3ffffffe) p[i] = 0;              // UTIME_OMIT
                 else if (ts[i * 2 + 1] != 0x3fffffff) { i64 v = ts[i * 2] * 10000000 + ts[i * 2 + 1] / 100 + 116444736000000000; t[i] = {(DWORD)v, (DWORD)(v >> 32)}; }
             }
+            if (boxed) return changed(asked(broker(F_TIMES, to_windows(path), p[0] ? *(u64 *)p[0] : 0, p[1] ? *(u64 *)p[1] : 0, 0, 0, 0))) ? 0 : -errno_of(GetLastError());
             return SetFileTime(h, 0, p[0], p[1]) ? 0 : -errno_of(GetLastError());
         };
-        std::string path;
         if (!a[1]) { f = fd_get((int)a[0]); if (!f) { ret = -E_BADF; return true; } path = f->path; }
         else if ((e = at_path((int)a[0], (char *)a[1], abs)) || (e = resolve(abs, !(a[3] & 0x100), path))) { ret = -e; return true; }
+        if (boxed) { ret = set(0); return true; }
         HANDLE h = CreateFileW(to_windows(path).c_str(), FILE_WRITE_ATTRIBUTES, 7, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, 0);
         if (h == INVALID_HANDLE_VALUE) { ret = -errno_of(GetLastError()); return true; }
         ret = set(h); CloseHandle(h); return true;
     }
     case 137: case 138: {                               // statfs, fstatfs
         u64 *s = (u64 *)a[1]; ULARGE_INTEGER avail, total, free;
-        GetDiskFreeSpaceExW(root.c_str(), &avail, &total, &free);
+        if (boxed) { static std::mutex lock; static u64 o[4] = {}, when; std::lock_guard g(lock); if (!when || clock_ns(1) - when > 1000000000) broker(F_SPACE, root, 0, 0, 0, 0, o), when = clock_ns(1); avail.QuadPart = o[0]; total.QuadPart = o[1]; free.QuadPart = o[2]; } else GetDiskFreeSpaceExW(root.c_str(), &avail, &total, &free);
         memset(s, 0, 120); s[0] = 0xEF53; s[1] = 4096; s[2] = total.QuadPart / 4096; s[3] = free.QuadPart / 4096; s[4] = avail.QuadPart / 4096;
         s[5] = 1u << 30; s[6] = 1u << 29; s[7] = 1; s[8] = 255; s[9] = 4096;
         ret = 0; return true;
@@ -764,9 +843,7 @@ bool files_syscall(Thread *, u32 nr, const u64 *a, i64 &ret) {
         return on_path(AT_FDCWD_, a[0], how == 0, act);
     }
     case 319: {                                         // memfd_create
-        auto f = pseudo(File::Mem, "/memfd:" + std::string((char *)a[0]), 2);
-        static std::atomic<u64> next{1}; f->id = (u64)my_pid << 32 | next++;
-        ret = fd_put(f, a[1] & 1); return true;
+        ret = fd_put(memory_file((char *)a[0]), a[1] & 1); return true;
     }
     case 16: return on_fd([&](File &f) -> i64 {         // ioctl
         if (a[1] == 0x5421) { f.flags = *(int *)a[2] ? f.flags | O_NONBLOCK_ : f.flags & ~O_NONBLOCK_; return 0; }     // FIONBIO

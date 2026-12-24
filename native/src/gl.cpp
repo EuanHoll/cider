@@ -68,9 +68,43 @@ bool start() {
 }
 // Darling waits for the graphics card before it shows a picture. The Reader does that, and a busy card would hold up the program's main thread.
 void WINAPI finish() { if (current && current->window) glFlush(); else glFinish(); }
+// Pictures for the graphics card. Given a pointer, NVIDIA's driver rearranges the pixels on the processor, at 1.5 GB a second: a wall of films took a third of a processor
+// of the main thread, five milliseconds of each picture's time. So larger ones are copied into memory that the card fetches them from by itself, eight times as fast.
+struct Parcel { GLuint buffer; u8 *at; size_t room; GLsync sent; };
+struct Parcels { std::vector<Parcel> all; size_t room = 0; bool able = true; };
+std::map<HGLRC, Parcels> parcels;                       // gl_lock for the map; each belongs to the thread that has the context
+typedef void(WINAPI *Part)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *); typedef void(WINAPI *Whole)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
+Parcel *pack(GLsizei w, GLsizei h, GLenum format, GLenum type, const void *pixels) {        // null: as it is. Else the buffer is bound
+    static bool never = !(get(make_buffers, "glGenBuffers") && get(delete_buffers, "glDeleteBuffers") && get(buffer_storage, "glBufferStorage") && get(map_buffer, "glMapBufferRange") && get(make_fence, "glFenceSync") && get(wait_fence, "glClientWaitSync")
+        && get(delete_fence, "glDeleteSync")) || GetEnvironmentVariableW(L"CIDER_PLAIN_UPLOADS", 0, 0);
+    if (never || !pixels || w < 1 || h < 1 || (size_t)w * h < 16384 || format != 0x80e1 && format != GL_RGBA || type != GL_UNSIGNED_BYTE && type != 0x8367) return nullptr;       // GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV
+    GLint bound, length, rows, skip; glGetIntegerv(0x88ef, &bound); if (bound) return nullptr;       // GL_PIXEL_UNPACK_BUFFER_BINDING: already such memory
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &length); glGetIntegerv(GL_UNPACK_SKIP_ROWS, &rows); glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skip); size_t row = (length ? length : w) * 4ull, size = ((size_t)h - 1) * row + w * 4ull; if (rows || skip || size > w * 5ull * h) return nullptr;
+    HGLRC c = wglGetCurrentContext(); Parcels *m; { std::lock_guard g(gl_lock); m = &parcels[c]; } if (!m->able) return nullptr;
+    Parcel *p = nullptr; for (Parcel &x : m->all) if (x.room >= size && (!p || x.room < p->room) && x.room <= size * 4 + 0x100000 && (!x.sent || wait_fence(x.sent, 0, 0) != 0x911b)) p = &x;        // GL_TIMEOUT_EXPIRED
+    if (!p) {
+        size_t room = (size + 0x3ffff) & ~(size_t)0x3ffff; if (room > 64 << 20) return nullptr;
+        for (size_t i = 0; m->room + room > 128 << 20 && i < m->all.size();) { Parcel &x = m->all[i]; if (x.sent && wait_fence(x.sent, 0, 0) == 0x911b) { i++; continue; } if (x.sent) delete_fence(x.sent); delete_buffers(1, &x.buffer); m->room -= x.room; m->all.erase(m->all.begin() + i); }
+        if (m->room + room > 128 << 20) return nullptr;
+        Parcel x{0, 0, room, 0}; make_buffers(1, &x.buffer); bind_buffer(0x88ec, x.buffer); buffer_storage(0x88ec, room, 0, 0xc2); x.at = (u8 *)map_buffer(0x88ec, 0, room, 0xc2);     // GL_PIXEL_UNPACK_BUFFER; GL_MAP_WRITE_, PERSISTENT_, COHERENT_BIT
+        if (!x.at) { bind_buffer(0x88ec, 0); delete_buffers(1, &x.buffer); m->able = false; return nullptr; }
+        m->all.push_back(x); m->room += room; p = &m->all.back();
+    }
+    if (p->sent) delete_fence(p->sent), p->sent = 0; memcpy(p->at, pixels, size); bind_buffer(0x88ec, p->buffer); return p;
+}
+void packed(Parcel *p) { p->sent = make_fence(0x9117, 0); bind_buffer(0x88ec, 0); }
+Part part; Whole whole;
+void WINAPI upload_part(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void *pixels) {
+    Parcel *p = pack(w, h, format, type, pixels); part(target, level, x, y, w, h, format, type, p ? nullptr : pixels); if (p) packed(p);
+}
+void WINAPI upload(GLenum target, GLint level, GLint inside, GLsizei w, GLsizei h, GLint border, GLenum format, GLenum type, const void *pixels) {
+    Parcel *p = pack(w, h, format, type, pixels); whole(target, level, inside, w, h, border, format, type, p ? nullptr : pixels); if (p) packed(p);
+}
 u64 find(const char *name) {
     if (!start()) return 0;
     if (!strcmp(name, "glFinish")) return (u64)finish;
+    if (!strcmp(name, "glTexSubImage2D")) { part = (Part)GetProcAddress(GetModuleHandleW(L"opengl32"), name); return (u64)upload_part; }
+    if (!strcmp(name, "glTexImage2D")) { whole = (Whole)GetProcAddress(GetModuleHandleW(L"opengl32"), name); return (u64)upload; }
     std::unique_lock g(gl_lock, std::defer_lock); bool lent = !wglGetCurrentContext(); if (lent) { g.lock(); wglMakeCurrent(first_dc, first); }    // WGL only answers with a context
     u64 f = (u64)wglGetProcAddress(name); if (f + 1 <= 4) f = (u64)GetProcAddress(GetModuleHandleW(L"opengl32"), name);        // OpenGL 1.1 comes from the library itself
     if (lent) wglMakeCurrent(0, 0); return f;
@@ -94,7 +128,8 @@ struct Reader {
         for (;;) {
             changed.wait(g, [&] { return in != out || over; }); if (in == out) break;
             Slot &s = slots[out % 3]; g.unlock();
-            while (wait_fence(s.ready, 1, 1000000000) == 0x911b) {}            // GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_EXPIRED
+            // NVIDIA's driver waits for a fence by asking again and again, a quarter of a processor while something moves. So it is asked, and this sleeps in between.
+            for (int n = 0; wait_fence(s.ready, n ? 0 : 1, timer ? 0 : 1000000000) == 0x911b; n++) if (timer) { LARGE_INTEGER t; t.QuadPart = n < 40 ? -4000 : -10000; if (SetWaitableTimer(timer, &t, 0, 0, 0, FALSE)) WaitForSingleObject(timer, 50); }       // GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_EXPIRED
             delete_fence(s.ready); i64 early = s.due - surface_cost() - clock_ns(1); if (s.due) for (i64 l = latest; -early > l && !latest.compare_exchange_weak(l, -early);) {}              // a picture that is ready sooner than others waits, so that all stay equally long
             if (s.due && early > 0 && early < 50000000) { LARGE_INTEGER t; t.QuadPart = -early / 100; if (SetWaitableTimer(timer, &t, 0, 0, 0, FALSE)) WaitForSingleObject(timer, 50); }
             surface_show(s.window, s.width, s.height, s.pixels, s.opaque, s.films);
@@ -116,19 +151,31 @@ struct Reader {
         std::lock_guard g(lock); in++; changed.notify_all();
     }
 };
+// NVIDIA's driver keeps 1.2 MB of every thread that ever used it, also when that has ended: a menu or popover, with a window or four of its own, left 5 MB each time. So a thread
+// whose context is gone waits for the next.
+void read(Reader *r) {
+    static std::mutex lock; static std::condition_variable more; static std::vector<Reader *> waiting; static size_t idle = 0;
+    std::lock_guard g(lock); waiting.push_back(r); if (idle >= waiting.size()) { more.notify_one(); return; }
+    std::thread([] { for (;;) { Reader *r; { std::unique_lock g(lock); idle++; more.wait(g, [] { return !waiting.empty(); }); idle--; r = waiting.back(); waiting.pop_back(); } r->run(); } }).detach();
+}
 std::map<HGLRC, Reader *> readers;                      // null: the driver is too old for it
 Reader *reader() {                                      // of the current context
     HGLRC c = wglGetCurrentContext(); std::lock_guard g(gl_lock); auto i = readers.find(c); if (i != readers.end()) return i->second;
     static bool able = get(make_buffers, "glGenBuffers") && get(delete_buffers, "glDeleteBuffers") && get(buffer_storage, "glBufferStorage") && get(map_buffer, "glMapBufferRange")
         && get(make_fence, "glFenceSync") && get(wait_fence, "glClientWaitSync") && get(delete_fence, "glDeleteSync");
     int none[] = {0}; HGLRC own = able ? create_context(tiny->dc, c, none) : 0; Reader *r = 0;
-    if (own) { r = new Reader; r->context = own; std::thread([r] { r->run(); }).detach(); }
+    if (own) { r = new Reader; r->context = own; read(r); }
     return readers[c] = r;
 }
 void forget(HGLRC c) {
     std::lock_guard g(gl_lock); auto i = readers.find(c); if (i == readers.end()) return;
     if (Reader *r = i->second) { std::lock_guard g(r->lock); r->over = true; r->changed.notify_all(); }
     readers.erase(i);
+}
+void unpack(HGLRC c) {                                   // a context that is about to go; others may share what it has
+    std::vector<Parcel> all; { std::lock_guard g(gl_lock); auto i = parcels.find(c); if (i == parcels.end()) return; all = std::move(i->second.all); parcels.erase(i); } if (all.empty()) return;
+    HDC dc = wglGetCurrentDC(); HGLRC had = wglGetCurrentContext(); if (had != c && !wglMakeCurrent(tiny->dc, c)) return;
+    for (Parcel &x : all) { if (x.sent) delete_fence(x.sent); delete_buffers(1, &x.buffer); } if (had != c) wglMakeCurrent(dc, had);
 }
 bool swap(Drawable *d) {
     if (!d || !d->window) return true;
@@ -168,7 +215,7 @@ u64 gl_call(u64 what, const u64 *a, u64 n) {
     case GL_SET_VIEWPORT: fit(); glViewport((int)a[0], (int)a[1], (int)a[2], (int)a[3]); return 0;
     case EGL_START: return start();
     case EGL_CONTEXT: return start() ? (u64)new_context((HGLRC)a[0], (int *)a[1]) : 0;
-    case EGL_CONTEXT_FREE: forget((HGLRC)a[0]); return wglDeleteContext((HGLRC)a[0]);
+    case EGL_CONTEXT_FREE: unpack((HGLRC)a[0]); forget((HGLRC)a[0]); return wglDeleteContext((HGLRC)a[0]);
     case EGL_DRAWABLE: {
         if (!start()) return 0;
         d = new Drawable; d->window = a[0]; d->opaque = a[3]; d->width = std::max((int)a[1], 1); d->height = std::max((int)a[2], 1); if (d->window) surface_size(d->window, d->width, d->height);

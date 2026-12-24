@@ -5,6 +5,7 @@
 // When a catalog is opened these forms get another number, so that AppKit hands them to its LZFSE decoder as plain pixels;
 // that call is answered here with the real ones.
 #import "sow.h"
+#import <objc/runtime.h>
 #include <compression.h>
 #include <CommonCrypto/CommonDigest.h>
 enum { Predicted = 2, Palette = 4, Marked = 0x80 };
@@ -161,3 +162,20 @@ __attribute__((constructor)) static void installPDF(void) { old_drawPDF = (void 
 // Safari draws the small icons of a bookmark folder this way into a picture that runs from the top down, and counts on it that they come out upright.
 static void drawUpright(NSImage *self, SEL s, NSRect r) { [self drawInRect:r fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil]; }
 __attribute__((constructor)) static void installUpright(void) { method_setImplementation(class_getInstanceMethod([NSImage class], @selector(drawInRect:)), (IMP)drawUpright); }
+
+// A tint takes the place of the one before it. Safari colours the picture its button shows, which has a colour already; Darling's tint only covers what
+// is there, so a colour of a quarter's strength was a sixteenth the next time, and the icon of Reader in the address field was soon gone.
+static char UNTINTED;
+static NSImage *(*old_tint)(NSImage *, SEL, NSColor *);
+static NSImage *tint(NSImage *self, SEL s, NSColor *c) {
+    NSImage *plain = objc_getAssociatedObject(self, &UNTINTED) ?: self, *n = old_tint(plain, s, c);
+    if (n && n != plain) objc_setAssociatedObject(n, &UNTINTED, plain, OBJC_ASSOCIATION_RETAIN); return n;
+}
+static id (*old_copyImage)(NSImage *, SEL, NSZone *);
+static id copyImage(NSImage *self, SEL s, NSZone *z) {
+    NSImage *n = old_copyImage(self, s, z), *plain = objc_getAssociatedObject(self, &UNTINTED); if (plain) objc_setAssociatedObject(n, &UNTINTED, plain, OBJC_ASSOCIATION_RETAIN); return n;
+}
+__attribute__((constructor)) static void tints(void) {
+    Method c = class_getInstanceMethod([NSImage class], @selector(copyWithZone:)); old_copyImage = (void *)method_setImplementation(c, (IMP)copyImage);
+    Method m = class_getInstanceMethod([NSImage class], sel_getUid("_imageByApplyingTintColor:")); if (m) old_tint = (void *)method_setImplementation(m, (IMP)tint);
+}

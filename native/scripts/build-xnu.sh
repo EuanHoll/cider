@@ -8,7 +8,7 @@ set -e
 OUT=$(cd "$(dirname "$0")/.." && pwd)/build/xnu; W=${WORK:-/root/native}; SRC=${DARLING_SRC:-/root/src/darling}
 get() { [ -d $W/$1/.git ] || { mkdir -p $W/$1; git -C $W/$1 init -q; git -C $W/$1 fetch -q --depth 1 https://github.com/darlinghq/$2.git $3; git -C $W/$1 checkout -q FETCH_HEAD; }; }
 get darlingserver darlingserver 3a74662d59e447a26efa0be149d4badc4cf72501
-for P in darlingserver later-ports; do                               # a message between two waits for a port set woke nobody; ports for a program that started before launchd's services
+for P in darlingserver later-ports message-filter port-set-told; do                # a message between two waits for a port set woke nobody; ports for a program that started before launchd's services; what a shut-in program may send; a port set whose news nobody read stayed silent
   P=$(cd "$(dirname "$0")/../patches" && pwd)/$P.patch; git -C $W/darlingserver apply --reverse --check $P 2>/dev/null || git -C $W/darlingserver apply $P; done
 # (bootstrap_cmds has links to ../../Developer, so it sits at the same depth as in Darling's tree)
 mkdir -p $W/tree/src/external; ln -sfn $SRC/Developer $W/tree/Developer

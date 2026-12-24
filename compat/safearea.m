@@ -19,14 +19,20 @@ static NSEdgeInsets windowInset(NSView *self, SEL s) {
 static char kGuide, kSides, kScrolled;
 static NSHashTable *guided;  // the views whose guide was asked for
 static void sides(NSView *v, CGFloat c[4]) { NSEdgeInsets i = v.safeAreaInsets; c[0] = i.left; c[1] = -i.right; c[2] = i.top; c[3] = -i.bottom; }
+static void (*old_addGuide)(NSView *, SEL, NSLayoutGuide *);
+static void addGuide(NSView *self, SEL s, NSLayoutGuide *g) {       // one from a nib file is only a name so far: "History" hung beside its buttons instead of at the left
+    old_addGuide(self, s, g); if (getenv("SOW_LOG")) NSLog(@"guide %@ of %@", g.identifier, self);
+    if ([g.identifier isEqual:@"NSViewSafeAreaLayoutGuide"] && !objc_getAssociatedObject(self, &kGuide)) { objc_setAssociatedObject(self, &kGuide, g, OBJC_ASSOCIATION_RETAIN); [self safeAreaLayoutGuide]; }
+}
 @implementation NSView (SafeAreaGuide)
 - (NSLayoutGuide *)safeAreaLayoutGuide {
-    NSLayoutGuide *g = objc_getAssociatedObject(self, &kGuide); if (g) return g;
-    g = [[NSLayoutGuide new] autorelease]; g.identifier = @"NSViewSafeAreaLayoutGuide"; [self addLayoutGuide:g]; CGFloat c[4]; sides(self, c);
+    NSLayoutGuide *g = objc_getAssociatedObject(self, &kGuide); if (g && objc_getAssociatedObject(self, &kSides)) return g;
+    if (!g) { g = [[NSLayoutGuide new] autorelease]; objc_setAssociatedObject(self, &kGuide, g, OBJC_ASSOCIATION_RETAIN); g.identifier = @"NSViewSafeAreaLayoutGuide"; [self addLayoutGuide:g]; }
+    CGFloat c[4]; sides(self, c);
     NSArray *k = @[[g.leftAnchor constraintEqualToAnchor:self.leftAnchor constant:c[0]], [g.rightAnchor constraintEqualToAnchor:self.rightAnchor constant:c[1]],
         [g.topAnchor constraintEqualToAnchor:self.topAnchor constant:c[2]], [g.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:c[3]]];
     [NSLayoutConstraint activateConstraints:k];
-    objc_setAssociatedObject(self, &kGuide, g, OBJC_ASSOCIATION_RETAIN); objc_setAssociatedObject(self, &kSides, k, OBJC_ASSOCIATION_RETAIN);
+    objc_setAssociatedObject(self, &kSides, k, OBJC_ASSOCIATION_RETAIN);
     if (!guided) guided = [[NSHashTable weakObjectsHashTable] retain]; [guided addObject:self];
     return g;
 }
@@ -77,13 +83,21 @@ static void insetAll(NSView *v) { if ([v isKindOfClass:[NSScrollView class]]) in
 // For the look: what covers the content has changed.
 void SOWSafeAreaChanged(NSWindow *w) { insetAll(w.contentView); }
 
+// A clip view is the way up that its document is, so a new document can turn it over. Darling kept the coordinates it had worked out before: the Privacy Report hung at the bottom of its
+// window with its first lines upside down. A step there and back has them worked out again (NSView's own, so that nothing scrolls).
+static void (*old_clipDocument)(NSClipView *, SEL, NSView *);
+static void clipDocument(NSClipView *self, SEL s, NSView *v) {
+    BOOL was = self.isFlipped; old_clipDocument(self, s, v); if (self.isFlipped == was) return;
+    static void (*put)(NSView *, SEL, NSRect); if (!put) put = (void *)class_getMethodImplementation([NSView class], @selector(setBounds:)); NSRect b = self.bounds;
+    put(self, @selector(setBounds:), NSOffsetRect(b, 0, 1)); put(self, @selector(setBounds:), b);
+}
 // On a Mac the sidebar floats, and Safari keeps the page 8 points clear of it. Here it ends at the page, and the 8 points were a white strip.
 static void (*old_beside)(id, SEL, BOOL);
 static void beside(id self, SEL s, BOOL collapsed) { old_beside(self, s, YES); }
 __attribute__((constructor)) static void install(void) {
     REPLACE("BrowserWindowContentSplitViewController", "_updateAdditionalSafeAreaInsetsForMainContentWithSidebarCollapsed:", beside);
-    REPLACE("NSView", "_safeAreaInsetsFromSuperview", inherited);
-    REPLACE("NSScrollView", "tile", tileScroll);
+    REPLACE("NSView", "_safeAreaInsetsFromSuperview", inherited); REPLACE("NSView", "addLayoutGuide:", addGuide);
+    REPLACE("NSClipView", "setDocumentView:", clipDocument); REPLACE("NSScrollView", "tile", tileScroll);
     REPLACE("NSScrollView", "scrollWheel:", wheel);
     REPLACE("NSScrollView", "setDocumentView:", setDocument);
     REPLACE("NSWindow", "layoutIfNeeded", layoutWindow);

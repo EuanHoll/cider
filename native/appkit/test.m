@@ -53,6 +53,7 @@ static void say(NSString *f, ...) { va_list a; va_start(a, f); NSString *s = [[[
     static NSInteger last; NSPasteboard *p = [NSPasteboard generalPasteboard]; if ([p changeCount] == last) return; last = [p changeCount];
     NSString *s = [p stringForType: NSPasteboardTypeString], *h = [p stringForType: NSPasteboardTypeHTML]; NSBitmapImageRep *i = [NSBitmapImageRep imageRepWithData: [p dataForType: NSPasteboardTypePNG]]; NSColor *c = [[i colorAtX: 1 y: 0] colorUsingColorSpaceName: NSCalibratedRGBColorSpace];
     say(@"board text '%@' html '%@' picture %dx%d %.0f %.0f %.0f", [s stringByReplacingOccurrencesOfString: @"\n" withString: @"|"], h, (int) [i pixelsWide], (int) [i pixelsHigh], [c redComponent] * 255, [c greenComponent] * 255, [c blueComponent] * 255);
+    NSArray *files = [p propertyListForType: @"NSFilenamesPboardType"]; if ([files count]) say(@"files %@ urls %d", [[files valueForKey: @"lastPathComponent"] componentsJoinedByString: @"|"], (int) [[p readObjectsForClasses: @[[NSURL class]] options: nil] count]);
     if (![s hasPrefix: @"give "]) return; [p clearContents];
     if ([s hasSuffix: @"text"]) [p setString: @"Mac é 漢 😀\nline 2" forType: NSPasteboardTypeString];
     if ([s hasSuffix: @"html"]) { [p setString: @"bold é" forType: NSPasteboardTypeString]; [p setString: @"<b>bold</b> é" forType: NSPasteboardTypeHTML]; }

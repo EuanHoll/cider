@@ -28,3 +28,13 @@ __attribute__((constructor)) static void start(void) {
     Class c = objc_getClass("NSURLFileTypeMappings"); if (!c) return;
     class_addMethod(object_getClass(c), sel_getUid("sharedMappings"), (IMP)shared, "@@:"); class_addMethod(c, sel_getUid("MIMETypeForExtension:"), (IMP)kindOf, "@@:@"); class_addMethod(c, sel_getUid("preferredExtensionForMIMEType:"), (IMP)endingOf, "@@:@"); class_addMethod(c, sel_getUid("extensionsForMIMEType:"), (IMP)endingsOf, "@@:@");
 }
+
+// Which kind of thing a type is comes from LaunchServices' database, a few milliseconds each time, and every move of a drag asks dozens of times. The answers do not change.
+extern Boolean UTTypeConformsTo(CFStringRef, CFStringRef);
+static Boolean conforms(CFStringRef a, CFStringRef b) {
+    if (!a || !b) return false; if (CFEqual(a, b)) return true;
+    static NSMutableDictionary *known; static dispatch_once_t once; dispatch_once(&once, ^{ known = [NSMutableDictionary new]; }); NSString *key = [NSString stringWithFormat:@"%@\n%@", a, b]; NSNumber *n;
+    @synchronized (known) { n = [[known[key] retain] autorelease]; } if (n) return n.boolValue;
+    Boolean r = UTTypeConformsTo(a, b); @synchronized (known) { if (known.count > 5000) [known removeAllObjects]; known[key] = @((BOOL)r); } return r;
+}
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *o; } i_conforms = { (const void *)conforms, (const void *)UTTypeConformsTo };

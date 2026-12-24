@@ -1,7 +1,7 @@
 # Pictures, video and sound in web pages
 
 How WebKit's media needs are met on Darling, what was built here, and what is left. There are two versions: in WSL, with Linux' libraries, and native
-(`native/`), without. Tests: `tests/media` and `native/tests/media` (see the end).
+(`native/`), without. Tests: `tests/media` and `native/tests/media` (see the end). Video calls: [calls.md](calls.md).
 
 ## What works
 
@@ -82,7 +82,7 @@ Microsoft's test film took 5 to 24 seconds from the page's opening to its first 
 | `media/decoding.m` | the call with which WebKit decodes H.264 and HEVC itself, when a page counts or draws a film's pictures |
 | `media/hls.m` | HLS: reads the lists, takes MPEG-TS, MP4 and AAC pieces apart, keeps up with a live list, picks the quality |
 | `media/streamparser.m` | MP4 pieces for MediaSource |
-| `media/renderers.m` | decode, keep frames, show each at its time; sound along the same clock |
+| `media/renderers.m` | decode, keep frames, show each at its time; sound along the same clock. Its queues must give back a picture's memory after each picture, not after a whole batch: that held up the next ones, and most of a film with 60 a second was lost when the page was busy too |
 | `media/coremedia.m`, `opus.m`, `pixels.m` | the parts of CoreMedia, the Opus decoder and the pixel formats that Darling lacks |
 | `media/sound.m`, `routing.m` | Web Audio, enough sound kept ready, media keys (there are none) |
 | `compat/filters.m`, `tiles.m`, `webgl.m`, `softlink.m`, `videolayers.m` | drawing |
@@ -120,7 +120,7 @@ Windows called N have no Media Foundation until the Media Feature Pack is added.
 | `usr/local/lib/libsafari_media.dylib`, `libsafari_compat.dylib` | `media/`, `compat/` | GPLv3, this project |
 | `native/build/cider-llvm.dll`, beside `cider.exe` | LLVM 21.1.8 | Apache 2.0 with LLVM exceptions |
 
-Nothing of Windows' own (Media Foundation, WASAPI, `vulkan-1.dll`) is copied. `usr/local/lib/libprobe.dylib`, `media-log` and `profile` are for tests and do not belong in a package.
+Nothing of Windows' own (Media Foundation, WASAPI, `vulkan-1.dll`) is copied. `usr/local/lib/libprobe.dylib`, `media-log`, `steps-log` and `profile` are for tests and do not belong in a package.
 
 ### How films run, measured
 
@@ -136,6 +136,7 @@ Safari behind the other windows, on one computer (Windows 11, RTX 5080) whose gr
 | Twitch, 720p60 | 120 s | in step | 215 of 7409 | 43 of 60 | 0 |
 | Twitch, 720p60, then 480p30 | 180 s | 180.3 s in 180.4 s | 219 of 6070, most in one stop of 2.5 s | 30 of 30 | 0, but silent during the stop |
 | Twitch, 720p60, the last build | 72 s | in step | 5 of 4476 | 58 of 60 | 0 |
+| Twitch, 1080p60, large window, December 2026, two starts, each 35 s | 70 s | in step | 9 of about 4500, all in the first 5 s | 72 to 97 | not counted |
 | Wikipedia's player, 1080p60 VP9 with sound in 5.1 | 22 s | in step | 11 of 1505 | 34 to 42 of 60 (the same film from a file) | not counted |
 | HLS live in `<video>`, 720p25 | 240 s | 240.5 s in 240.5 s | 1 of 5996 | not measured (a still test picture) | 0 |
 | The same through hls.js (MediaSource) | 240 s | 240.4 s in 240.4 s | 0 of 6007 | 25 of 25 | 0 |

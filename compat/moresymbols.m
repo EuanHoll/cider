@@ -7,12 +7,13 @@ static const struct { const char *name; BOOL filled; const char *path; } kSymbol
 static int find(NSString *name) { const char *s = name.UTF8String; for (int i = 0; s && i < (int)(sizeof kSymbols / sizeof *kSymbols); i++) if (!strcmp(kSymbols[i].name, s)) return i; return -1; }
 
 // AppKit's reader of SVG pictures, for paths on a grid of 24 by 24.
-static NSImageRep *render(NSString *paths, NSSize size) {
+static NSImageRep *render(NSString *paths, NSSize size) {        // read once for each size: a symbol is drawn many times
+    static NSCache *all; if (!all) all = [NSCache new]; NSString *key = [NSString stringWithFormat:@"%g %g %@", size.width, size.height, paths]; NSImageRep *had = [all objectForKey:key]; if (had) return had;
     NSString *svg = [NSString stringWithFormat:@"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\">%@</svg>", paths];
     id reader = [[[objc_getClass("_NSSVGParserDelegate") alloc] initWithPointSize:size scale:2 symbolGlyphMode:NO] autorelease];
     NSXMLParser *parser = [[[NSXMLParser alloc] initWithData:[svg dataUsingEncoding:NSUTF8StringEncoding]] autorelease]; parser.delegate = reader;
     if (!reader || ![parser parse]) return nil;
-    return [[object_getIvar(reader, class_getInstanceVariable([reader class], "_rep")) retain] autorelease];
+    had = [[object_getIvar(reader, class_getInstanceVariable([reader class], "_rep")) retain] autorelease]; if (had) [all setObject:had forKey:key]; return had;
 }
 static NSString *path(int i) {
     NSString *look = kSymbols[i].filled ? @"fill=\"#000\"" : @"fill=\"none\" stroke=\"#000\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"";

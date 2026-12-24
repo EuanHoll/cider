@@ -53,3 +53,16 @@ static void conic(CGContextRef c, CGGradientRef g, CGPoint m, CGFloat angle) {
     free(all); if (!done) CGContextDrawConicGradient(c, g, m, angle);
 }
 INTERPOSE(conic, CGContextDrawConicGradient);
+// Black to clear, given as grey, in a gradient of a red, green and blue space: Darling made no gradient of that at all. So the soft end of a long address was missing.
+static CGGradientRef made(CGColorSpaceRef space, CFArrayRef colors, const CGFloat *at) {
+    CFIndex n = colors ? CFArrayGetCount(colors) : 0; BOOL grey = NO; if (!space || CGColorSpaceGetModel(space) != kCGColorSpaceModelRGB) return CGGradientCreateWithColors(space, colors, at);
+    for (CFIndex i = 0; i < n; i++) if (CGColorGetNumberOfComponents((CGColorRef)CFArrayGetValueAtIndex(colors, i)) == 2) grey = YES;
+    if (!grey) return CGGradientCreateWithColors(space, colors, at);
+    CFMutableArrayRef all = CFArrayCreateMutable(NULL, n, &kCFTypeArrayCallBacks);
+    for (CFIndex i = 0; i < n; i++) {
+        CGColorRef c = (CGColorRef)CFArrayGetValueAtIndex(colors, i); if (CGColorGetNumberOfComponents(c) != 2) { CFArrayAppendValue(all, c); continue; }
+        const CGFloat *k = CGColorGetComponents(c), v[4] = { k[0], k[0], k[0], k[1] }; CGColorRef o = CGColorCreate(space, v); CFArrayAppendValue(all, o); CGColorRelease(o);
+    }
+    CGGradientRef g = CGGradientCreateWithColors(space, all, at); CFRelease(all); return g;
+}
+INTERPOSE(made, CGGradientCreateWithColors);

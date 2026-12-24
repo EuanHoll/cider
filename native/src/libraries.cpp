@@ -36,9 +36,24 @@ void destroy_device(void *device, const void *allocator) {
     { std::lock_guard g(breakers); for (u64 s : spare[device]) vk<void (*)(void *, u64, const void *)>("vkDestroySemaphore")(device, s, nullptr); spare.erase(device); }
     vk<void (*)(void *, const void *)>("vkDestroyDevice")(device, allocator);
 }
+// Finished pictures come back from the graphics card through memory that the processor may see. The first kind on the card's list is meant for writing only: reading
+// from it is many times slower (moving around in one of Figma's files, 1920x940: 16 pictures a second instead of 39). The same memory with the processor's cache is taken instead, where there is one.
+struct MemoryKinds { u32 count; struct { u32 flags, heap; } kind[32]; };
+MemoryKinds kinds;      // of the card asked last; written before the first memory is taken
+void memory_kinds(void *card, void *to) { vk<void (*)(void *, void *)>("vkGetPhysicalDeviceMemoryProperties")(card, to); memcpy(&kinds, to, sizeof kinds); }
+void memory_kinds2(void *card, void *to) { vk<void (*)(void *, void *)>("vkGetPhysicalDeviceMemoryProperties2")(card, to); memcpy(&kinds, (u8 *)to + 16, sizeof kinds); }
+int allocate_memory(void *device, const void *info, const void *allocator, u64 *memory) {
+    struct { u32 type; const void *next; u64 size; u32 kind; } i; memcpy(&i, info, sizeof i); static auto allocate = vk<int (*)(void *, const void *, const void *, u64 *)>("vkAllocateMemory");
+    static bool plain = GetEnvironmentVariableA("CIDER_PLAIN_VULKAN", nullptr, 0);
+    if (!plain && i.kind < kinds.count && kinds.kind[i.kind].flags == 6) for (u32 k = 0; k < kinds.count && k < 32; k++) if (kinds.kind[k].flags == 14 && kinds.kind[k].heap == kinds.kind[i.kind].heap) { i.kind = k; if (!allocate(device, &i, allocator, memory)) return 0; break; }     // 2 seen by the processor, 4 at once, 8 through its cache
+    return allocate(device, info, allocator, memory);
+}
 u64 stub(u64 address, const char *name) {
     if (!address) return 0;
     if (!strcmp(name, "vkDestroyDevice")) address = (u64)destroy_device;
+    if (!strcmp(name, "vkAllocateMemory")) address = (u64)allocate_memory;
+    if (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties")) address = (u64)memory_kinds;
+    if (!strncmp(name, "vkGetPhysicalDeviceMemoryProperties2", 36)) address = (u64)memory_kinds2;
     if (!strcmp(name, "vkWaitSemaphores") || !strcmp(name, "vkWaitSemaphoresKHR")) address = (u64)wait_semaphores;
     std::lock_guard g(lock); u64 &s = stubs[address]; if (s) return s;
     u32 n = (u32)functions.size(), nr = NR_ELFCALL | n << 8 | 38; if (n > 0xffff) return 0;

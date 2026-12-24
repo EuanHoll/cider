@@ -23,6 +23,7 @@ static void areaInside(NSTrackingArea *self, SEL s, BOOL inside) {
 }
 // The moves that Darling makes for them say nothing about how far. WebKit reads a picture's text only when the pointer really moved, and pages ask too (movementX).
 static CGFloat farX, farY; static id (*old_mouse)(id, SEL, NSEventType, NSPoint, NSUInteger, NSTimeInterval, NSInteger, id, NSInteger, NSInteger, float);
+@interface NSObject (SOWTurns) - (void)goBackInWindow:(id)x; - (void)goForwardInWindow:(id)x; - (void)reloadObeyingUnifiedField:(id)x; @end
 @interface NSEvent (SOWMoved) - (void)_setDeltaX:(CGFloat)x deltaY:(CGFloat)y; @end
 static id mouse(id self, SEL s, NSEventType t, NSPoint p, NSUInteger keys, NSTimeInterval when, NSInteger window, id context, NSInteger n, NSInteger clicks, float pressure) {
     id e = old_mouse(self, s, t, p, keys, when, window, context, n, clicks, pressure); if (asking && t == NSEventTypeMouseMoved && [NSThread isMainThread]) [e _setDeltaX:farX deltaY:farY]; return e;
@@ -36,12 +37,21 @@ static BOOL pointer(NSWindow *self, SEL s, id w) {
     BOOL set = old_pointer(self, s, w); asking = before; pulling = held; return set;
 }
 
+void SOWEndToolTip(void);
 static void (*old_sendEvent)(NSApplication *, SEL, NSEvent *);
 static void sendEvent(NSApplication *self, SEL s, NSEvent *e) {
     NSEventType t = e.type; NSWindow *w = e.window, *key = self.keyWindow;
     if (t == NSEventTypeKeyDown) gPointer = [NSEvent mouseLocation];
+    if (t == NSEventTypeKeyDown || t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown || t == NSEventTypeScrollWheel) SOWEndToolTip();
     if ((t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) && e.keyCode == 103 && [key isKindOfClass:objc_getClass("BrowserWindow")] && !key.attachedSheet) {      // F11: full screen, as in Windows' browsers
         if (t == NSEventTypeKeyDown && !e.isARepeat) [key toggleFullScreen:nil]; return;
+    }
+    // The mouse's buttons for back and forward, and Alt with an arrow, which arrives as one of them (window.cpp). F5 loads the page again.
+    if ([(t == NSEventTypeOtherMouseDown || t == NSEventTypeOtherMouseUp ? w : key) isKindOfClass:objc_getClass("BrowserWindow")] && !w.attachedSheet) {
+        BOOL turn = (t == NSEventTypeOtherMouseDown || t == NSEventTypeOtherMouseUp) && (e.buttonNumber == 3 || e.buttonNumber == 4), again = (t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) && e.keyCode == 96;
+        if (turn && t == NSEventTypeOtherMouseDown) [self sendAction:e.buttonNumber == 3 ? @selector(goBackInWindow:) : @selector(goForwardInWindow:) to:nil from:nil];
+        if (again && t == NSEventTypeKeyDown && !e.isARepeat) [self sendAction:@selector(reloadObeyingUnifiedField:) to:nil from:nil];
+        if (turn || again) return;
     }
     // The window system keeps the keyboard on the window it was on when it was told of a new key window too early.
     if ((t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) && key && w != key && !self.modalWindow)
@@ -50,15 +60,34 @@ static void sendEvent(NSApplication *self, SEL s, NSEvent *e) {
     if ((t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown) && w.attachedSheet) { [w.attachedSheet orderFront:nil]; return [w.attachedSheet becomeKeyWindow]; }
     old_sendEvent(self, s, e);
 }
+// Home and End in a page without a field: it hands the key back, and the window gets it. The page then goes to its start or end.
+@interface NSObject (SOWEnds) - (void)scrollToBeginningOfDocument:(id)x; - (void)scrollToEndOfDocument:(id)x; @end
+static void (*old_keyDown)(id, SEL, NSEvent *);
+static void keyDown(NSWindow *self, SEL s, NSEvent *e) {
+    SEL go = e.keyCode == 115 ? @selector(scrollToBeginningOfDocument:) : e.keyCode == 119 ? @selector(scrollToEndOfDocument:) : NULL; id v = self.firstResponder;
+    if (go && [v isKindOfClass:objc_getClass("WKWebView")] && [v respondsToSelector:go]) [v performSelector:go withObject:nil]; else old_keyDown(self, s, e);
+}
 // A shortcut goes to the key window, then to the menu, and not to the window behind: otherwise a web page takes Select All from a field in front.
 static BOOL press(NSApplication *self, NSEvent *e) { return [self.keyWindow performKeyEquivalent:e] || [self.mainMenu performKeyEquivalent:e]; }
 static BOOL shortcut(NSApplication *self, SEL s, NSEvent *e) {
     if (!e.charactersIgnoringModifiers.length) return NO;
     if (press(self, e)) return YES;
+    // Safari names some shortcuts by the character without Shift (Command-Shift-\\ for the overview of tabs), and the key with Shift is another one.
+    static NSString *const over = @"|{}:\"<>?~", *const under = @"\\[];',./`"; NSRange r = [over rangeOfString:e.charactersIgnoringModifiers];
+    if (r.length && e.modifierFlags & NSEventModifierFlagCommand && e.modifierFlags & NSEventModifierFlagShift) {
+        NSString *c = [under substringWithRange:NSMakeRange(r.location, 1)]; return [self.mainMenu performKeyEquivalent:[NSEvent keyEventWithType:e.type location:e.locationInWindow modifierFlags:e.modifierFlags timestamp:e.timestamp windowNumber:e.windowNumber context:nil characters:c charactersIgnoringModifiers:c isARepeat:e.isARepeat keyCode:e.keyCode]];
+    }
     // Command and the = key, without Shift, is also Command and + (Zoom In), as on macOS.
     if (![e.charactersIgnoringModifiers isEqual:@"="] || !(e.modifierFlags & NSEventModifierFlagCommand)) return NO;
     return press(self, [NSEvent keyEventWithType:e.type location:e.locationInWindow modifierFlags:e.modifierFlags timestamp:e.timestamp windowNumber:e.windowNumber context:nil characters:@"+" charactersIgnoringModifiers:@"+" isARepeat:e.isARepeat keyCode:e.keyCode]);
 }
+// A shortcut nobody has a use for is no text. Darling typed its character, and the address field then had a list of suggestions for "|".
+static void (*old_insert)(NSTextView *, SEL, id, NSRange), (*old_insertOld)(NSTextView *, SEL, id);
+static BOOL unused(id text) { NSEvent *e = [NSApp currentEvent]; return e.type == NSEventTypeKeyDown && (e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption)) == NSEventModifierFlagCommand && [text isKindOfClass:[NSString class]] && [text isEqual:e.characters]; }
+static void insert(NSTextView *self, SEL s, id text, NSRange r) {
+    if (!unused(text)) old_insert(self, s, text, r);
+}
+static void insertOld(NSTextView *self, SEL s, id text) { if (!unused(text)) old_insertOld(self, s, text); }
 // When a sheet that had the keyboard is gone, its window has it again.
 static void (*old_endSheet)(NSApplication *, SEL, NSWindow *, NSInteger);
 static void endSheet(NSApplication *self, SEL s, NSWindow *sheet, NSInteger code) {
@@ -204,6 +233,9 @@ __attribute__((constructor)) static void install(void) {
     m = class_getInstanceMethod([NSApplication class], @selector(beginSheet:modalForWindow:modalDelegate:didEndSelector:contextInfo:)); old_beginSheet = (void *)method_setImplementation(m, (IMP)beginSheet);
     if ((m = class_getInstanceMethod([NSAlert class], sel_registerName("_addButtonWithTitle:returnCode:")))) old_addButton = (void *)method_setImplementation(m, (IMP)addButton);
     if ((m = class_getInstanceMethod([NSApplication class], sel_registerName("_performKeyEquivalent:")))) method_setImplementation(m, (IMP)shortcut);
+    if ((m = class_getInstanceMethod([NSTextView class], @selector(insertText:replacementRange:)))) old_insert = (void *)method_setImplementation(m, (IMP)insert);
+    if ((m = class_getInstanceMethod([NSTextView class], @selector(insertText:)))) old_insertOld = (void *)method_setImplementation(m, (IMP)insertOld);
+    if ((m = class_getInstanceMethod([NSWindow class], @selector(keyDown:)))) old_keyDown = (void *)method_setImplementation(m, (IMP)keyDown);
     if ((m = class_getInstanceMethod([NSWindow class], @selector(makeKeyWindow)))) old_makeKey = (void *)method_setImplementation(m, (IMP)makeKey);
     if ((m = class_getInstanceMethod([NSWindow class], sel_registerName("platformWindowSetCursorEvent:")))) old_pointer = (void *)method_setImplementation(m, (IMP)pointer);
     if ((m = class_getInstanceMethod([NSTrackingArea class], @selector(options)))) old_options = (void *)method_setImplementation(m, (IMP)areaOptions);

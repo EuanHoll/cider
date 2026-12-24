@@ -1,14 +1,16 @@
 // For tests only (stream.py puts it into Safari with DYLD_INSERT_LIBRARIES): runs the scripts that the test leaves in /private/tmp/<PROBE> as ask-<n>.js in the front
 // page, as if the user had clicked there, and leaves the answer as answer-<n>.json. A script is the body of an async function. One that begins with "//menu " names a
 // command of Safari's own menus instead, "//menu Develop|User Agent|...": it is chosen as a click would, and the answer is its menu's list with marks.
+// "//page text" as the first line: in the page whose address has this text, in whichever window it is.
 #import <Foundation/Foundation.h>
 #include <objc/message.h>
 
 @interface NSObject (Probe) + (id)sharedApplication; - (NSArray *)orderedWindows; - (NSArray *)windows; - (id)contentView; - (NSArray *)subviews; - (BOOL)isHiddenOrHasHiddenAncestor; + (id)pageWorld; - (NSURL *)URL; - (BOOL)isVisible;
 - (id)mainMenu; - (id)submenu; - (NSArray *)itemArray; - (NSString *)title; - (void)_updateWithoutSubmenus; - (BOOL)isEnabled; - (long)state; - (void)performActionForItemAtIndex:(long)i;
 - (void)callAsyncJavaScript:(NSString *)s arguments:(NSDictionary *)a inFrame:(id)f inContentWorld:(id)w completionHandler:(void (^)(id, NSError *))done; @end
+static NSString *wanted;
 static id page(id view) {
-    if ([view isKindOfClass:NSClassFromString(@"WKWebView")] && ![view isHiddenOrHasHiddenAncestor] && [view URL]) return view;
+    if ([view isKindOfClass:NSClassFromString(@"WKWebView")] && ![view isHiddenOrHasHiddenAncestor] && [view URL] && (!wanted || [[[view URL] absoluteString] rangeOfString:wanted].length)) return view;
     for (id v in [view subviews]) { id p = page(v); if (p) return p; } return nil;
 }
 static NSArray *choose(NSString *path) {
@@ -29,6 +31,7 @@ static void look(int next) {
         NSData *d = [NSJSONSerialization dataWithJSONObject:e ? @{ @"error": e } : @{ @"value": r ?: NSNull.null } options:0 error:nil] ?: [@"{\"error\":\"the answer is not JSON\"}" dataUsingEncoding:NSUTF8StringEncoding]; [d writeToFile:answer atomically:YES];
     };
     if ([s hasPrefix:@"//menu "]) { @try { say(choose([s substringFromIndex:7]), nil); } @catch (NSException *x) { say(nil, x.reason); } again(next + 1); return; }
+    wanted = [s hasPrefix:@"//page "] ? [[[s substringFromIndex:7] componentsSeparatedByString:@"\n"][0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
     id p = nil; id app = [NSClassFromString(@"NSApplication") sharedApplication]; for (id w in [[app orderedWindows] arrayByAddingObjectsFromArray:[app windows]]) if ([w isVisible] && (p = page([w contentView]))) break;
     if (!p) say(nil, @"no page"); else @try { [p callAsyncJavaScript:s arguments:nil inFrame:nil inContentWorld:[NSClassFromString(@"WKContentWorld") pageWorld] completionHandler:^(id r, NSError *e) { say(r, e ? [NSString stringWithFormat:@"%@ %@", e.localizedDescription, e.userInfo[@"WKJavaScriptExceptionMessage"]] : nil); }]; } @catch (NSException *x) { say(nil, x.reason); }
     again(next + 1);

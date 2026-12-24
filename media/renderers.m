@@ -6,6 +6,10 @@
 #import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 #import <VideoToolbox/VideoToolbox.h>
+#include <dlfcn.h>
+#include <mach/mach.h>
+#include <mach-o/loader.h>
+#include <mach-o/nlist.h>
 
 @protocol SOWClocked - (void)sowSetTimebase:(CMTimebaseRef)b; - (void)sowSetFilm:(SOWFilm *)f; - (void)sowClockChanged; @end
 #define NOTE(name) static NSString *const note_##name = @#name; TABLE(name, &note_##name)
@@ -91,6 +95,29 @@ GIVE(CVReturn, CVPixelBufferCreate, (CFAllocatorRef a, size_t w, size_t h, OSTyp
     if (!e && room >= 0 && CFGetRetainCount(*out) == 1) { plain.b[room] = CVPixelBufferRetain(*out); plain.used[room] = wall(); if (!plain.sweeping) { plain.sweeping = YES; sweep(); } }
     pthread_mutex_unlock(&plainLock); return e;
 }
+// Darling's decoder makes new shared memory for each picture as well: a quarter of the processor time of a film with 60 a second. The pictures of the
+// renderer below are never shown as they are, so theirs come from the same frames. The decoder calls CoreVideo itself, hence its pointer is replaced.
+// A picture is made on the thread that asks for it; those WebKit asks for (it may send them to another process) stay as they were.
+static __thread BOOL forUs; static CVReturn (*makeBuffer)(CFAllocatorRef, size_t, size_t, OSType, CFDictionaryRef, CVPixelBufferRef *);
+static CVReturn decoderBuffer(CFAllocatorRef a, size_t w, size_t h, OSType f, CFDictionaryRef d, CVPixelBufferRef *out) { return forUs ? sow_CVPixelBufferCreate(a, w, h, f, d, out) : makeBuffer(a, w, h, f, d, out); }
+static void takeBuffers(void) {
+    Dl_info i; if (!dladdr((void *)VTDecompressionSessionCreate, &i)) return; const struct mach_header_64 *m = i.dli_fbase; makeBuffer = CVPixelBufferCreate;
+    const struct load_command *c = (void *)(m + 1); const struct symtab_command *names = NULL; const struct dysymtab_command *more = NULL; const struct segment_command_64 *link = NULL; intptr_t slide = 0;
+    for (uint32_t n = 0; n < m->ncmds; n++, c = (void *)((char *)c + c->cmdsize)) {
+        if (c->cmd == LC_SYMTAB) names = (void *)c; if (c->cmd == LC_DYSYMTAB) more = (void *)c;
+        if (c->cmd == LC_SEGMENT_64) { const struct segment_command_64 *g = (void *)c; if (!strcmp(g->segname, SEG_LINKEDIT)) link = g; if (!strcmp(g->segname, SEG_TEXT)) slide = (intptr_t)m - g->vmaddr; }
+    }
+    if (!names || !more || !link) return; const char *base = (char *)slide + link->vmaddr - link->fileoff, *text = base + names->stroff; const struct nlist_64 *symbols = (void *)(base + names->symoff); const uint32_t *which = (void *)(base + more->indirectsymoff);
+    c = (void *)(m + 1); int found = 0;
+    for (uint32_t n = 0; n < m->ncmds; n++, c = (void *)((char *)c + c->cmdsize)) if (c->cmd == LC_SEGMENT_64) {
+        const struct segment_command_64 *g = (void *)c; const struct section_64 *s = (void *)(g + 1);
+        for (uint32_t k = 0; k < g->nsects; k++, s++) if ((s->flags & SECTION_TYPE) == S_LAZY_SYMBOL_POINTERS || (s->flags & SECTION_TYPE) == S_NON_LAZY_SYMBOL_POINTERS) for (uint64_t j = 0; j < s->size / 8; j++) {
+            uint32_t y = which[s->reserved1 + j]; if (y & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS) || strcmp(text + symbols[y].n_un.n_strx, "_CVPixelBufferCreate")) continue;
+            void **at = (void **)(slide + s->addr) + j; if (vm_protect(mach_task_self(), (vm_address_t)at & ~4095ul, 4096, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) continue; *at = (void *)decoderBuffer; found++;
+        }
+    }
+    LOG("the decoder's buffers: %d places", found);
+}
 
 #pragma mark Video
 
@@ -112,7 +139,7 @@ GIVE(CVReturn, CVPixelBufferCreate, (CFAllocatorRef a, size_t w, size_t h, OSTyp
 - (instancetype)init {
     if (!(self = [super init])) return nil;
     pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); pthread_mutex_init(&lock, &a);
-    queue = dispatch_queue_create("sow.video", NULL); dispatch_set_target_queue(queue, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0)); work = dispatch_queue_create("sow.decode", NULL); waiting = [NSMutableArray new]; frames = [NSMutableArray new]; fresh = YES;
+    queue = dispatch_queue_create("sow.video", NULL); work = dispatch_queue_create("sow.decode", NULL); dispatch_queue_t first = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0); dispatch_set_target_queue(queue, first); dispatch_set_target_queue(work, first); waiting = [NSMutableArray new]; frames = [NSMutableArray new]; fresh = YES;
     timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue); __block AVSampleBufferVideoRenderer *me = self;
     dispatch_source_set_event_handler(timer, ^{ [me step]; }); dispatch_source_set_timer(timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0); dispatch_resume(timer); return self;
 }
@@ -152,7 +179,8 @@ static void decoded(void *me, void *info, OSStatus status, VTDecodeInfoFlags fla
         OSStatus e = VTDecompressionSessionCreate(NULL, f, NULL, (CFDictionaryRef)@{ (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) }, &c, &session);  // what is shown becomes BGRA later
         LOG("video decoder for %.4s: %d", (char *)&(FourCharCode) { CFSwapInt32(CMFormatDescriptionGetMediaSubType(f)) }, (int)e); if (e) { session = NULL; [self fail:e]; return; }
     }
-    VTDecodeInfoFlags info; OSStatus e = VTDecompressionSessionDecodeFrame(session, s, hidden ? kVTDecodeFrame_DoNotOutputFrame : 0, (void *)(long)now, &info); failures = e ? failures + 1 : 0; if (failures == 1) LOG("frame refused: %d", (int)e); if (failures == 10) [self fail:e];
+    static dispatch_once_t once; dispatch_once(&once, ^{ takeBuffers(); }); forUs = YES;
+    VTDecodeInfoFlags info; OSStatus e = VTDecompressionSessionDecodeFrame(session, s, hidden ? kVTDecodeFrame_DoNotOutputFrame : 0, (void *)(long)now, &info); forUs = NO; failures = e ? failures + 1 : 0; if (failures == 1) LOG("frame refused: %d", (int)e); if (failures == 10) [self fail:e];
 }
 - (void)fail:(OSStatus)code {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -173,14 +201,14 @@ static double until(double t, double now, double rate) {      // seconds until a
     double period, at = CACurrentMediaTime(), wait = (t - now) / rate, then = SOWNearestRefresh(at + wait, &period); return period && fabs(wait) < 1 ? then - at : wait;
 }
 - (void)feed {
-    pthread_mutex_lock(&lock); BOOL go = !feeding; feeding = YES; pthread_mutex_unlock(&lock); if (go) dispatch_async(work, ^{ @autoreleasepool {
-        for (;;) {
+    pthread_mutex_lock(&lock); BOOL go = !feeding; feeding = YES; pthread_mutex_unlock(&lock); if (go) dispatch_async(work, ^{
+        for (;;) @autoreleasepool {     // one for each picture: with one around all, a film that was behind kept every picture (3 MB), and freeing them stopped the decoding for seconds
             pthread_mutex_lock(&lock); int g = generation; id s = frames.count < 12 ? [[waiting firstObject] retain] : nil; if (s) [waiting removeObjectAtIndex:0]; else feeding = NO;
             void (^more)(void) = ask && waiting.count < 30 && frames.count < 24 && (!away || [film roomFor:0]) ? [ask retain] : nil; dispatch_queue_t on = asker; if (more) dispatch_retain(on); pthread_mutex_unlock(&lock);
             if (more) { dispatch_async(on, ^{ if ([self asksWith:more]) more(); }); [more release]; dispatch_release(on); }
             if (!s) break; if (g != sessionGeneration) { [self endSession]; sessionGeneration = g; } [self decode:(CMSampleBufferRef)s]; [s release]; dispatch_async(queue, ^{ [self step]; });
         }
-    } });
+    });
 }
 - (void)step { @autoreleasepool {
     double now = self.now, wait = INFINITY, rate = base ? CMTimebaseGetRate(base) : 0; SOWFrame *f = nil; pthread_mutex_lock(&lock); int g = generation;

@@ -134,6 +134,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (films) line += L"--env SOW_FILMLOG=1 "; line += quoted(app + L"/MacOS/Safari Technology Preview"); for (auto &a : addresses) line += L" " + quoted(a);
     if (PWSTR p; SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, 0, &p))) { SetEnvironmentVariableW(L"CIDER_DOWNLOADS", p); CoTaskMemFree(p); }      // what Safari saves goes where the user looks for it
     show_note(base + L"root"); HANDLE safari = run(line, log, shared); if (!safari) return problem(L"cider.exe did not start. Build it with native\\build.cmd.");
+    AllowSetForegroundWindow(*shared);                  // Windows gives a started program the right to come to the front, but not what that program starts
     bool ended = false, shown = false;
     for (int i = 0; i < 2400 && !shown && !ended; i++) { ended = wait(safari, 50); shown = window_of(*shared) != 0; }      // up to two minutes
     end_note();

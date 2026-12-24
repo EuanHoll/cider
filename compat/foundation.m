@@ -50,9 +50,10 @@ static id dataOfFile(id self, SEL s, NSString *path, NSUInteger o, NSError **e) 
 
 // safari-resource:/<name> is a file in Safari's own frameworks: its error pages, and their styles, scripts and pictures. Safari teaches
 // CFNetwork that kind of URL through a private function that Darling lacks, so both ways of loading one are answered here.
+// safari-reader://<the page's address> is always the page around an article in Reader; it fetches the article itself. Without this it got the web page again, and never showed.
 static NSString *safariResource(NSURL *u) {
-    NSString *n = u.path, *f; Class c = objc_getClass("BrowserViewController");
-    if (!c || ![u.scheme isEqual:@"safari-resource"] || !n.length || [n rangeOfString:@".."].length) return nil;
+    NSString *n = u.path, *f; Class c = objc_getClass("BrowserViewController"); BOOL reader = [u.scheme isEqual:@"safari-reader"]; if (reader) n = @"Reader.html";      // whatever page it is for: Safari fills it
+    if (!c || (!reader && ![u.scheme isEqual:@"safari-resource"]) || !n.length || [n rangeOfString:@".."].length) return nil;
     for (NSString *path in @[[[NSBundle bundleForClass:c] bundlePath], [[[[NSBundle bundleForClass:c] bundlePath] stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"SafariShared.framework"]]) {
         NSBundle *b = [NSBundle bundleWithPath:path];
         f = [b.resourcePath stringByAppendingPathComponent:n];
@@ -71,8 +72,8 @@ static id dataOfURL(id self, SEL s, NSURL *u, NSUInteger o, NSError **e) {
 + (BOOL)canInitWithRequest:(NSURLRequest *)r { return safariResource(r.URL) != nil; }
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)r { return r; }
 - (void)startLoading {
-    NSURL *u = self.request.URL; NSString *x = u.pathExtension.lowercaseString;
-    NSData *d = [NSData dataWithContentsOfFile:safariResource(u)];
+    NSURL *u = self.request.URL; NSString *f = safariResource(u), *x = f.pathExtension.lowercaseString;
+    NSData *d = [NSData dataWithContentsOfFile:f];
     NSString *type = @{@"css": @"text/css", @"js": @"text/javascript", @"html": @"text/html", @"svg": @"image/svg+xml", @"png": @"image/png", @"json": @"application/json"}[x] ?: @"application/octet-stream";
     NSURLResponse *r = [[[NSURLResponse alloc] initWithURL:u MIMEType:type expectedContentLength:d.length textEncodingName:[type hasPrefix:@"text/"] ? @"utf-8" : nil] autorelease];
     [self.client URLProtocol:self didReceiveResponse:r cacheStoragePolicy:NSURLCacheStorageNotAllowed];

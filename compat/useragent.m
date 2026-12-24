@@ -85,6 +85,7 @@ static void (*old_seen)(NSMenu *, SEL);
 static void seen(NSMenu *self, SEL s) {
     old_seen(self, s); id safari = nil;
     for (NSMenuItem *i in self.itemArray) {
+        if (safari && !i.title.length && !i.isSeparatorItem && !i.view) i.hidden = YES;       // the place of an own name, as long as there is none
         BOOL one = i.action == @selector(setUserAgent:), none = i.action == @selector(resetUserAgent:); if (!one && !none) continue; if (!safari && !(safari = [NSApp targetForAction:i.action])) return;
         if ([i.title hasPrefix:@"(null) "]) i.title = [@"Safari " stringByAppendingString:[i.title substringFromIndex:7]];
         if (one) [safari validate_setUserAgent:i]; else [safari validate_resetUserAgent:i];

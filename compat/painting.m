@@ -71,7 +71,7 @@ static BOOL shadowedPart(id self, CGRect where, void (^paint)(void)) {    // NO:
         CGAffineTransform user = AT(CGAffineTransform, g, userAt), device = AT(CGAffineTransform, g, deviceAt); CGContextConcatCTM(k, CGAffineTransformInvert(CGContextGetCTM(k))); CGContextClipToRect(k, CGRectApplyAffineTransform(r, CGAffineTransformInvert(base)));
         g = O2ContextCurrentGState(self); device.tx += dx; device.ty += dy; AT(CGAffineTransform, g, userAt) = user; AT(CGAffineTransform, g, deviceAt) = device; CGContextSetTextMatrix(k, text); CGContextSetTextPosition(k, pen.x, pen.y);
         O2PathReset(AT(id, self, pathAt)); if (path) O2PathAddPath(AT(id, self, pathAt), NULL, path);     // the clip used it
-        paint(); O2ContextRestoreGState(self); [AT(NSMutableArray *, self, layersAt) removeLastObject];
+        paint(); O2ContextRestoreGState(self); [AT(NSMutableArray *, self, layersAt) removeLastObject]; mask = AT(id, self, maskAt);   // made again by the clip's return, not always in the same place (clips.m)
         int left = r.origin.x, top = r.origin.y, rw = r.size.width, rh = r.size.height; p += top * row + left * 4; BOOL any = NO;
         for (int y = 0; y < rh; y++) { uint32_t *l = (uint32_t *)(p + y * row); if (SOWEmpty(l, rw)) continue; any = YES; for (int x = 0; x < rw; x++) if (l[x]) l[x] = shade[l[x] >> 24]; }
         if (any) {

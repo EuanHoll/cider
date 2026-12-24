@@ -14,11 +14,11 @@ extern void _os_log_fault_impl(void *, os_log_t, uint8_t, const char *, uint8_t 
 static void print(uint8_t type, const char *f, const uint8_t *b, uint32_t size) {
     static int on = -1; if (on < 0) on = getenv("SOW_LOG") || getenv("SOW_SERVICE");
     static __thread int busy; if (!on || busy || !f) return;
-    busy = 1; char out[2048]; size_t n = 0; const uint8_t *end = b + size; b += 2; long precision = -1;
+    busy = 1; char out[2048]; out[0] = 0; size_t n = 0; const uint8_t *end = b + size; b += 2; long precision = -1;
 #define PUT(...) do { if (n < sizeof out) n += snprintf(out + n, sizeof out - n, __VA_ARGS__); } while (0)
     @autoreleasepool {
         while (*f) {
-            if (*f != '%') { PUT("%c", *f); f++; continue; }  // PUT skips its arguments once the line is full
+            if (*f != '%') { size_t l = strcspn(f, "%"); if (n < sizeof out - 1) { size_t k = MIN(l, sizeof out - 1 - n); memcpy(out + n, f, k); out[n + k] = 0; } n += l; f += l; continue; }  // a page may write hundreds of lines a second
             if (f[1] == '%') { PUT("%%"); f += 2; continue; }
             f++; if (*f == '{') { while (*f && *f != '}') f++; if (*f) f++; }
             char spec[24] = "%"; int s = 1; while (*f && !strchr("diouxXeEfFgGaAcsSp@Pm", *f)) { if (s < 20 && *f != '*' && !strchr("lhqjzt", *f)) spec[s++] = *f; f++; }

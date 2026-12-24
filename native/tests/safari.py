@@ -2,14 +2,17 @@
 python tests/safari.py [--instance name] [--env NAME=VALUE] [--insert LIBRARY] [address] step...   Steps, in points from the window's top left:
 wait:SECONDS  until:N (windows are there)  title:TEXT (the window's begins so)  shot:FILE.png  click:X,Y[,MS,DX]  right:X,Y  move:X,Y  wheel:X,Y,LINES  type:TEXT  key:ctrl+l  windows (lists them)  window:N  goes on in the Nth of them  size:W,H  place:X,Y,W,H (in pixels of the whole desktop)  maximise
 front:X,Y  clicks in the front window, X from its middle   drag:X,Y  pulls the window there by 30, 20 and back; says how far it went   caption:X,Y,DX,DY  Windows' own way of moving it
+ask:QUESTION  has Safari answer (compat/uitest.m: tree, layers CLASS, value KEYPATH), with --env SOW_UI=1
 select:X1,Y1,X2,Y2  pulls over text in the page
 pull:X,Y,X2,Y2[,FILE.png][,KEYS]  presses at one place (in the panel that is there), moves in small steps and lets go at the other; a picture and keys (escape) just before
+drop:X,Y|tTEXT|uADDRESS|hHTML|fFILE|pNAME[|FILE.png]  another program drags that there (p: a file that is only made when it is dropped) and lets go; a picture just before
+copy:tTEXT|fFILE...  what the program finds on the clipboard, which is one of its own
 film:X,Y,WIDTH,HEIGHT,SECONDS,FILE.png  every different picture of that part below each other, with its time (Pillow draws it)
 typespeed:TEXT  types into the address field and says how long each letter takes to appear"""
 import ctypes, os, pathlib, struct, subprocess, sys, time
-args = sys.argv[1:]; sys.argv[1:] = []; from window import App, at, build, capture, client, gdi, user
+here = pathlib.Path(__file__).resolve().parent; args = sys.argv[1:]; sys.argv[1:] = []; from window import App, at, build, capture, client, gdi, user
 from ctypes import wintypes as w
-C = '/Applications/Safari Technology Preview.app/Contents'; F = C + '/Frameworks'; VK = dict(ctrl=0x11, shift=0x10, alt=0x12, enter=13, escape=27, tab=9, back=8, delete=46, up=38, down=40, left=37, right=39, space=32, comma=0xbc, backslash=0xdc, f11=0x7a)
+C = '/Applications/Safari Technology Preview.app/Contents'; F = C + '/Frameworks'; VK = dict(ctrl=0x11, shift=0x10, alt=0x12, enter=13, escape=27, tab=9, back=8, delete=46, up=38, down=40, left=37, right=39, space=32, comma=0xbc, backslash=0xdc, f11=0x7a, semicolon=0xba, home=36, end=35, pageup=33, pagedown=34, f5=0x74)
 name = 'safari-test'; insert = '/usr/local/lib/libsafari_compat.dylib'; env = []; user.VkKeyScanW.restype = ctypes.c_short
 while args and args[0].startswith('--'):
     if args[0] == '--instance': name = args[1]
@@ -19,8 +22,8 @@ while args and args[0].startswith('--'):
 address = [args.pop(0)] if args and '://' in args[0] else []
 def windows(a): return a.windows()                      # Safari's visible ones, front to back
 def press(h, codes):
-    for c in codes: user.PostMessageW(h, 0x100, c, 1 | user.MapVirtualKeyW(c, 0) << 16 | (c in (37, 38, 39, 40, 46)) << 24)
-    for c in reversed(codes): user.PostMessageW(h, 0x101, c, 0xc0000001 - (1 << 32) | user.MapVirtualKeyW(c, 0) << 16 | (c in (37, 38, 39, 40, 46)) << 24)
+    for c in codes: user.PostMessageW(h, 0x100, c, 1 | user.MapVirtualKeyW(c, 0) << 16 | (33 <= c <= 40 or c == 46) << 24)
+    for c in reversed(codes): user.PostMessageW(h, 0x101, c, 0xc0000001 - (1 << 32) | user.MapVirtualKeyW(c, 0) << 16 | (33 <= c <= 40 or c == 46) << 24)
 def strip(h, x, y, W, H):                               # a part of the window's picture, as bytes
     dc = gdi.CreateCompatibleDC(None); _, _, r, b = client(h); bits = ctypes.c_void_p(); bitmap = gdi.CreateDIBSection(dc, struct.pack('<IiiHHIIiiII', 40, r, -b, 1, 32, 0, 0, 0, 0, 0, 0), 0, ctypes.byref(bits), None, 0)
     gdi.SelectObject(dc, bitmap); user.PrintWindow(h, dc, 3); gdi.GdiFlush(); data = b''.join(ctypes.string_at(bits.value + ((y + i) * r + x) * 4, W * 4) for i in range(H)); gdi.DeleteDC(dc); gdi.DeleteObject(bitmap); return data
@@ -51,8 +54,15 @@ try:
         elif kind == 'size': W, H = (round(float(q) * dpi) for q in v.split(',')); user.SetWindowPos(ctypes.c_void_p(main), None, 0, 0, W, H, 0x16)
         elif kind == 'place': X, Y, W, H = map(int, v.split(',')); user.SetWindowPos(ctypes.c_void_p(main), None, X, Y, W, H, 0x14)
         elif kind == 'maximise': user.ShowWindow(ctypes.c_void_p(main), 3); user.SetWindowPos(ctypes.c_void_p(main), ctypes.c_void_p(1), 0, 0, 0, 0, 0x13)
+        elif kind == 'every':                           # every program's window of Safari's process, front to back, Windows' own dialogs too
+            def each(h, _):
+                pid, c, t = ctypes.c_uint32(), ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(200); user.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(pid)); user.GetClassNameW(ctypes.c_void_p(h), c, 64); user.GetWindowTextW(ctypes.c_void_p(h), t, 200)
+                if pid.value == a.p.pid and user.IsWindowVisible(ctypes.c_void_p(h)): print('      ', c.value, repr(t.value), 'belongs to', hex(user.GetWindow(ctypes.c_void_p(h), 4) or 0), 'its window is', 'usable' if user.IsWindowEnabled(ctypes.c_void_p(h)) else 'waiting', flush=True)
+                return True
+            user.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(each), 0)
         elif kind == 'windows':
-            for h in windows(a): print('      ', hex(h), client(h), 'maximised' if user.IsZoomed(h) else '', flush=True)
+            class G(ctypes.Structure): _fields_ = [('n', ctypes.c_uint32), ('flags', ctypes.c_uint32), ('w', ctypes.c_void_p * 6), ('r', ctypes.c_long * 4)]
+            for h in windows(a): t = ctypes.create_unicode_buffer(300); g = G(72); user.GetGUIThreadInfo(user.GetWindowThreadProcessId(ctypes.c_void_p(h), None), ctypes.byref(g)); user.GetWindowTextW(ctypes.c_void_p(h), t, 300); print('      ', hex(h), client(h), t.value, 'maximised' if user.IsZoomed(h) else '', 'has the keyboard' if g.w[1] == h else '', flush=True)
         elif kind == 'shot':
             for i, h in enumerate(windows(a)): capture(h, os.path.abspath(v if i == 0 else v.replace('.png', f'-{i}.png')))
         elif kind == 'type':
@@ -65,6 +75,10 @@ try:
                 while box() == old and time.perf_counter() < t + 5: time.sleep(.004)
                 times.append((time.perf_counter() - t) * 1000); a.lines.append(f'[time] {t:.3f} posted {c}, seen {t + times[-1] / 1000:.3f}'); time.sleep(.12)
             print('       ms:', *(round(t) for t in times), flush=True)
+        elif kind == 'ask':                             # compat/uitest.m; needs --env SOW_UI=1
+            tmp = here.parent / 'root/private/tmp'; n = len(a.lines); (tmp / 'sow-answer').unlink(missing_ok=True); (tmp / 'sow-ask.new').write_text(v + '\n', encoding='utf8'); (tmp / 'sow-ask.new').replace(tmp / 'sow-ask'); end = time.time() + 4
+            while not (tmp / 'sow-answer').exists() and time.time() < end: time.sleep(.02)
+            time.sleep(.2); print('       ', (tmp / 'sow-answer').read_text(encoding='utf8') if (tmp / 'sow-answer').exists() else 'no answer', *(l for l in a.lines[n:] if l.startswith(('[tree]', '[layers]'))), sep='\n        ', flush=True)
         elif kind == 'key': press(main, [VK.get(k) or user.VkKeyScanW(ord(k)) & 255 for k in v.split('+')])
         elif kind in ('click', 'right', 'move'):
             x, y, *hand = v.split(','); held, slip = (float(i) for i in hand or (50, 0)); h, p = target(x, y); user.PostMessageW(h, 0x200, 0, p); time.sleep(.05); down = {'click': 0x201, 'right': 0x204}.get(kind)
@@ -115,6 +129,16 @@ try:
                     for i, w in enumerate(windows(a)): capture(w, os.path.abspath(m if i == 0 else m.replace('.png', f'-{i}.png')))
                 else: press(h, [VK.get(k) or user.VkKeyScanW(ord(k)) & 255 for k in m.split('+')]); time.sleep(.3)
             user.PostMessageW(h, 0x202, 0, spot(X, Y))
+        elif kind in ('drop', 'copy'):
+            where, *what = v.split('|') if kind == 'drop' else ['0,0', *v.split('|')]; shot = what.pop() if what[-1].endswith('.png') and what[-1][0] not in 'pf' else None; px = ','.join(str(round(float(q) * dpi)) for q in where.split(','))
+            def send(s):
+                class Copy(ctypes.Structure): _fields_ = [('kind', ctypes.c_size_t), ('size', ctypes.c_uint32), ('data', ctypes.c_wchar_p)]
+                c = Copy(0x706f7264, len(s) * 2, s); return user.SendMessageW(main, 0x4a, 0, ctypes.addressof(c))
+            if kind == 'copy': send('c' + ''.join('\n' + i for i in what)); continue
+            seen = [send('e' + px + ''.join('\n' + i for i in what))]
+            for _ in range(int(os.environ.get("HOLD", 6))): time.sleep(.05); seen.append(send('o' + px))
+            if shot: capture(main, os.path.abspath(shot))
+            seen.append(send('d' + px)); print('       effects', seen, flush=True)
         elif kind == 'wheel': x, y, n = v.split(','); h, _ = target(x, y); user.PostMessageW(h, 0x20a, ctypes.c_size_t(int(n) * 120 << 16 & 0xffff0000), point(x, y, True))
         else: print('unknown step', step)
 finally:

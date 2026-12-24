@@ -1,6 +1,7 @@
 """What an instance's processes do with the processor:  python tests/profile.py INSTANCE [seconds] [--of part-of-a-name] [--top N] [--callers part-of-a-function]
 The instance must have been started with CIDER_PROFILE=<folder> in the environment (src/profile.cpp); set it for this script too. For each process: how much of
 one processor it used, its threads, the functions it was in ("self"), those that led there ("all"), and with --callers who called one.
+--waits N: how often a second its threads go to sleep, and the N places where they do so most: a second, what is waited for (a futex, files, a request to the server by name), the calls.
 ~name: that function has no name; it is the nearest one before it. <folder>/methods.txt, if there, has names of Objective-C methods: file, offset, name."""
 import bisect, collections, ctypes, functools, os, pathlib, struct, subprocess, sys, time
 here = pathlib.Path(__file__).parent; sys.path.insert(0, str(here)); from processes import processes
@@ -66,6 +67,20 @@ def record(instance, seconds):
     alive = {p[0] for p in processes(instance)}
     while time.time() < end and any(not f.exists() for p, f in files.items() if p in alive): time.sleep(.1)
     return {p: f.read_text(encoding="utf8", errors="replace") for p, f in files.items() if f.exists()}
+@functools.cache
+def requests(): import re; return {int(m[2], 16): m[1] for m in re.finditer(r'struct rpc_(\w+) \{ enum : uint32_t \{ N = (0x[0-9a-f]+)', (here.parent / 'src/rpc_gen.h').read_text())}
+def sleeps(files, of='', top=20):
+    for pid, f in files.items():
+        l = [x.split('\t') for x in f.splitlines()]; seconds, program = float(l[0][0]), l[0][2].rsplit('/', 1)[-1]; C = [(int(x[1]), int(x[2]), x[3:]) for x in l if x[0] == 'C']; all_ = sum(c[0] for c in C)
+        if of.lower() not in program.lower() or all_ < 20 * seconds: continue
+        what = lambda w: 'futex' if w == 1 else 'files' if w == 2 else ('lock in ' if w & 0x2000 else '') + (f'host {w & 0x7ff}' if w & 0x800 else requests().get(w & 0x7ff, str(w & 0x7ff)))
+        by = collections.Counter(); r = []
+        for c, w, fr in C:
+            n = [x for x in map(name, fr) if not re_skip(x)]; by[(what(w), tuple(n[:9]))] += c
+        for (w, n), c in by.most_common(top): r.append((c, w, n))
+        p = plain([x for _, _, n in r for x in n]); print(f'\n==== {program} ({pid}): {all_ / seconds:.0f} sleeps a second')
+        for c, w, n in r: print(f'  {c / seconds:6.0f}/s  {w}: ' + ' < '.join(p[x].split('!', 1)[-1][:70] for x in n))
+def re_skip(x): return any(s in x for s in ('darling_bsd_syscall', 'darling_mach_syscall', '!_dserver_rpc', '_trap_impl', '_pthread_cancelable_syscall', '_syscall_ret'))
 def show(files, of='', top=25, callers=''):
     found = []
     for pid, f in files.items():
@@ -92,4 +107,4 @@ def show(files, of='', top=25, callers=''):
 if __name__ == '__main__':
     a = sys.argv[1:]; opt = {}
     while any(x.startswith('--') for x in a): i = next(i for i, x in enumerate(a) if x.startswith('--')); opt[a[i][2:]] = a[i + 1]; del a[i:i + 2]
-    show(record(a[0], float(a[1]) if len(a) > 1 else 5), opt.get('of', ''), int(opt.get('top', 25)), opt.get('callers', ''))
+    files = record(a[0], float(a[1]) if len(a) > 1 else 5); sleeps(files, opt.get('of', ''), int(opt['waits'])) if 'waits' in opt else show(files, opt.get('of', ''), int(opt.get('top', 25)), opt.get('callers', ''))

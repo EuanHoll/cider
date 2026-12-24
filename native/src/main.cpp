@@ -123,6 +123,7 @@ static void crash_report(EXCEPTION_POINTERS *e) {
     mac_backtrace(c);
 }
 // For finding out why a program hangs: CIDER_DUMP=5 shows after 5 seconds what every thread is doing, CIDER_DUMP=0 whenever tests/stacks.py asks.
+extern bool boxed;
 static DWORD WINAPI dump_main(void *seconds) {
     HANDLE ask = seconds ? nullptr : CreateEventW(0, 0, 0, (L"Local\\cider-dump-" + std::to_wstring(GetCurrentProcessId())).c_str());
     Sleep((DWORD)(u64)seconds * 1000);
@@ -130,10 +131,14 @@ again:
     if (ask) WaitForSingleObject(ask, INFINITE); static bool symbols = SymInitialize(GetCurrentProcess(), nullptr, TRUE);
     static HANDLE turn = CreateMutexW(0, 0, L"Local\\cider-dump"); WaitForSingleObject(turn, 60000);        // one program after the other: they write to the same file
     fprintf(stderr, "---- stacks of %lu\n", GetCurrentProcessId());
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); THREADENTRY32 e = {sizeof e};
-    for (BOOL ok = Thread32First(snap, &e); ok; ok = Thread32Next(snap, &e)) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); THREADENTRY32 e = {sizeof e}; std::vector<THREADENTRY32> all;
+    for (BOOL ok = Thread32First(snap, &e); ok; ok = Thread32Next(snap, &e)) all.push_back(e);
+    if (boxed) all.clear(), thread_each([&](Thread *x) { e.th32OwnerProcessID = GetCurrentProcessId(); e.th32ThreadID = GetThreadId(x->handle); all.push_back(e); });      // shut in: only the threads of the Mac program, whose handles are there
+    for (auto &e : all) {
         if (e.th32OwnerProcessID != GetCurrentProcessId() || e.th32ThreadID == GetCurrentThreadId()) continue;
-        HANDLE h = OpenThread(THREAD_ALL_ACCESS, FALSE, e.th32ThreadID); CONTEXT c; c.ContextFlags = CONTEXT_FULL;
+        HANDLE h = OpenThread(THREAD_ALL_ACCESS, FALSE, e.th32ThreadID); CONTEXT c;
+        if (!h) thread_each([&](Thread *x) { if (GetThreadId(x->handle) == e.th32ThreadID) DuplicateHandle(GetCurrentProcess(), x->handle, GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS); }); if (!h) continue;
+        c.ContextFlags = CONTEXT_FULL;
         SuspendThread(h); GetThreadContext(h, &c); ResumeThread(h);      // resumed first: it may hold a lock that printing needs
         Thread *t = nullptr; thread_each([&](Thread *x) { if (GetThreadId(x->handle) == e.th32ThreadID) t = x; });
         bool host = c.Rip > 0x7000'0000'0000; u64 off; const char *im = image_of(c.Rip, off);
@@ -182,6 +187,7 @@ static void usage() {
     ExitProcess(2);
 }
 
+void box_enter();
 bool top_level = true;
 int wmain(int argc, wchar_t **argv) {
     char v[8]; if (GetEnvironmentVariableA("CIDER_TRACE", v, sizeof v)) trace_level = atoi(v);
@@ -222,7 +228,7 @@ int wmain(int argc, wchar_t **argv) {
         start.args[0] = prog;
     }
     if (GetEnvironmentVariableA("CIDER_DUMP", v, sizeof v)) CloseHandle(CreateThread(0, 0, dump_main, (void *)(u64)atoi(v), 0, 0));
-    where_from = print_where; fault_report = print_fault; if (instance) ahead(start.program); client_connect(start, started, want_pid); threads_init(start.ignored);
+    where_from = print_where; fault_report = print_fault; if (instance) ahead(start.program); client_connect(start, started, want_pid); threads_init(start.ignored); box_enter();
     const std::string &prog = exe_path = start.program; SetThreadDescription(GetCurrentThread(), utf8_to_wide(prog.substr(prog.rfind('/') + 1)).c_str()); cwd_set(start.cwd); umask_set((int)start.umask);
     Thread *t = self(); t->sigmask = start.sigmask; t->rpc_fd = rpc_socket_new();
     commpage_setup(); program_name = prog; profile_init();
@@ -230,7 +236,7 @@ int wmain(int argc, wchar_t **argv) {
     u64 header = p.header, entry = p.entry;
     if (p.dynamic) { d = load_image(interpreter, true, nullptr); entry = d.entry; }
     if (!entry) die("%s has no entry point", prog.c_str());
-    client_loaded(p, d, start.args);
+    client_loaded(p, d, start.args); if (prog.find("WebKit.GPU") != prog.npos) media_ahead();
 
     // The stack: strings, then [header,] argc, argv, 0, envp, 0, apple strings, 0.
     constexpr u64 STACK = 8 << 20;

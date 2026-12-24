@@ -4,6 +4,7 @@
 #define _WIN32_WINNT 0x0A00
 #include "host.h"
 #include "window.h"
+#include "share.h"
 #include "../media/film.h"
 #include "../media/media.h"
 #include <condition_variable>
@@ -17,6 +18,7 @@
 #pragma comment(lib, "dxguid")
 using Microsoft::WRL::ComPtr;
 
+extern bool boxed;
 namespace {
 // ---- the messages ----
 std::mutex send_lock, queue_lock; std::condition_variable arrived; HANDLE to_film = 0; bool tried = false; struct Item { film_message m; std::vector<u8> data; }; std::deque<Item> queue; u32 asked = 0; int answer = -1;
@@ -24,14 +26,16 @@ std::mutex send_lock, queue_lock; std::condition_variable arrived; HANDLE to_fil
 bool all(HANDLE h, void *p, DWORD size) { for (DWORD n = 0; size; size -= n, p = (u8 *)p + n) if (!ReadFile(h, p, size, &n, 0) || !n) return false; return true; }
 bool start() {                                          // with send_lock
     if (tried) return to_film != 0; tried = true;
-    wchar_t exe[MAX_PATH]; GetModuleFileNameW(0, exe, MAX_PATH); if (wchar_t *s = wcsrchr(exe, L'\\')) wcscpy(s + 1, L"ciderfilm.exe"); if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) return false;
+    wchar_t exe[MAX_PATH]; GetModuleFileNameW(0, exe, MAX_PATH); if (wchar_t *s = wcsrchr(exe, L'\\')) wcscpy(s + 1, L"ciderfilm.exe"); if (!boxed && GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) return false;
     std::wstring in = L"\\\\.\\pipe\\cider-film-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()), out = in + L"-back"; auto pipe = [](const std::wstring &name, DWORD way) { return CreateNamedPipeW(name.c_str(), way | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_REJECT_REMOTE_CLIENTS, 1, 1 << 22, 1 << 22, 0, 0); };
     HANDLE a = pipe(in, PIPE_ACCESS_OUTBOUND), b = pipe(out, PIPE_ACCESS_INBOUND); std::wstring folder = to_windows("/Users/" + user_name() + "/Library/Application Support") + L"\\Cider PlayReady";
     std::wstring line = L"\"" + std::wstring(exe) + L"\" " + in + L" " + out + L" \"" + folder + L"\""; STARTUPINFOW s{sizeof s}; PROCESS_INFORMATION p{};
-    if (a == INVALID_HANDLE_VALUE || b == INVALID_HANDLE_VALUE || !CreateProcessW(exe, line.data(), 0, 0, FALSE, CREATE_NO_WINDOW, 0, 0, &s, &p)) { CloseHandle(a); CloseHandle(b); return false; }
+    auto begin = [&] {
+        if (!boxed) return CreateProcessW(exe, line.data(), 0, 0, FALSE, CREATE_NO_WINDOW, 0, 0, &s, &p) != 0; wchar_t name[80] = {}; wcsncpy(name, in.c_str(), 79); i64 h = server(H_FILM, {(u64)name}); p.hProcess = h > 0 ? (HANDLE)h : 0; return h > 0; };      // shut in: this process starts nothing
+    if (a == INVALID_HANDLE_VALUE || b == INVALID_HANDLE_VALUE || !begin()) { CloseHandle(a); CloseHandle(b); return false; }
     // Its end of the pipes, or its end: whichever comes first
     std::thread([h = p.hProcess, in, out] { if (WaitForSingleObject(h, 15000) == WAIT_OBJECT_0) for (auto &n : {in, out}) { HANDLE x = CreateFileW(n.c_str(), n == in ? GENERIC_READ : GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0); if (x != INVALID_HANDLE_VALUE) CloseHandle(x); } CloseHandle(h); }).detach();
-    CloseHandle(p.hThread); auto there = [](HANDLE h) { return ConnectNamedPipe(h, 0) || GetLastError() == ERROR_PIPE_CONNECTED; }; if (!there(a) || !there(b)) { CloseHandle(a); CloseHandle(b); return false; }
+    if (p.hThread) CloseHandle(p.hThread); auto there = [](HANDLE h) { return ConnectNamedPipe(h, 0) || GetLastError() == ERROR_PIPE_CONNECTED; }; if (!there(a) || !there(b)) { CloseHandle(a); CloseHandle(b); return false; }
     std::thread([b] {
         for (Item i; all(b, &i.m, sizeof i.m) && i.m.size <= 16 << 20;) { i.data.resize(i.m.size); if (i.m.size && !all(b, i.data.data(), i.m.size)) break; { std::lock_guard g(queue_lock); if (i.m.kind == FILM_ANSWER) { if (i.m.id == asked) answer = i.m.number > 0; } else queue.push_back(std::move(i)); } arrived.notify_all(); i = {}; }
         CloseHandle(b);

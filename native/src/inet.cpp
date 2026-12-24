@@ -6,6 +6,7 @@
 #include <mstcpip.h>
 #include <iphlpapi.h>
 #include "host.h"
+#include "share.h"
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "iphlpapi.lib")
 #ifndef SIO_UDP_CONNRESET
@@ -116,8 +117,10 @@ static i64 get_option(File &f, u64 level, u64 name, int *v, int *n) {
 
 // ---- network interfaces, as Linux names and describes them ----
 struct Interface { std::string name; int index; u32 flags; int mtu; in_addr ip, mask; bool has_ip; u8 mac[6]; u64 in, out; };
+extern bool boxed; static std::string told(u32 what, u64 x = 0, u64 y = 0, u64 z = 0, i64 *error = nullptr) { std::string s(1 << 18, 0); i64 n = server(H_NET, {what, x, y, z, (u64)s.data(), s.size()}); if (error) *error = n; s.resize(n > 0 ? n : 0); return s; }     // what a process that is shut in has to ask
 static std::vector<Interface> interfaces() {
-    std::vector<Interface> l; ULONG n = 65536; std::vector<u8> b(n); auto *a = (IP_ADAPTER_ADDRESSES *)b.data(); ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    std::vector<Interface> l; if (boxed) { std::string s = told(N_INTERFACES); for (size_t i = 0; i + 80 <= s.size(); i += 80) { Interface x; const char *p = s.data() + i; x.name = std::string(p, strnlen(p, 16)); memcpy(&x.index, p + 16, 4); memcpy(&x.flags, p + 20, 4); memcpy(&x.mtu, p + 24, 4); memcpy(&x.ip, p + 28, 4); memcpy(&x.mask, p + 32, 4); x.has_ip = p[36]; memcpy(x.mac, p + 40, 6); memcpy(&x.in, p + 48, 8); memcpy(&x.out, p + 56, 8); l.push_back(x); } return l; }
+    ULONG n = 65536; std::vector<u8> b(n); auto *a = (IP_ADAPTER_ADDRESSES *)b.data(); ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     if (ULONG e = GetAdaptersAddresses(AF_UNSPEC, flags, 0, a, &n)) { if (e != ERROR_BUFFER_OVERFLOW) return l; b.resize(n); a = (IP_ADAPTER_ADDRESSES *)b.data(); if (GetAdaptersAddresses(AF_UNSPEC, flags, 0, a, &n)) return l; }
     int k = 0;
     for (; a; a = a->Next) {
@@ -129,7 +132,7 @@ static std::vector<Interface> interfaces() {
     return l;
 }
 std::string inet_proc(const std::string &what, bool &known) {      // /proc/net/...
-    std::string s; char b[300]; known = true;
+    std::string s; char b[300]; known = true; if (boxed && what == "route") return told(N_ROUTES);
     if (what == "dev") { s = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"; for (auto &i : interfaces()) sprintf_s(b, "%6s: %llu 0 0 0 0 0 0 0 %llu 0 0 0 0 0 0 0\n", i.name.c_str(), i.in, i.out), s += b; return s; }
     if (what == "route") {
         s = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"; auto l = interfaces(); MIB_IPFORWARD_TABLE2 *t; if (GetIpForwardTable2(AF_INET, &t)) return s;
@@ -140,11 +143,36 @@ std::string inet_proc(const std::string &what, bool &known) {      // /proc/net/
     known = false; return s;
 }
 std::string inet_resolv_conf() {                        // the DNS servers of the interfaces that are up
-    std::string s; ULONG n = 65536; std::vector<u8> b(n); auto *a = (IP_ADAPTER_ADDRESSES *)b.data(); if (GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, 0, a, &n) == ERROR_BUFFER_OVERFLOW) { b.resize(n); a = (IP_ADAPTER_ADDRESSES *)b.data(); GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, 0, a, &n); }
+    if (boxed) return told(N_NAME_SERVERS); std::string s; ULONG n = 65536; std::vector<u8> b(n); auto *a = (IP_ADAPTER_ADDRESSES *)b.data(); if (GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, 0, a, &n) == ERROR_BUFFER_OVERFLOW) { b.resize(n); a = (IP_ADAPTER_ADDRESSES *)b.data(); GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, 0, a, &n); }
     for (int six = 0; six < 2; six++) for (auto *x = a; x; x = x->Next) if (x->OperStatus == IfOperStatusUp) for (auto *d = x->FirstDnsServerAddress; d; d = d->Next) {
         char t[64]; auto *p = d->Address.lpSockaddr; if ((p->sa_family == AF_INET6) != (bool)six) continue; if (six && ((sockaddr_in6 *)p)->sin6_addr.s6_addr[0] >= 0xfe) continue;      // Windows lists local ones nobody answers at
         if (inet_ntop(p->sa_family, six ? (void *)&((sockaddr_in6 *)p)->sin6_addr : (void *)&((sockaddr_in *)p)->sin_addr, t, sizeof t)) s += std::string("nameserver ") + t + "\n"; }
     return s;
+}
+std::string inet_report(u32 what) {                     // the server's side
+    if (what == N_NAME_SERVERS) return inet_resolv_conf(); bool known; if (what == N_ROUTES) return inet_proc("route", known); std::string s; if (what != N_INTERFACES) return s;
+    for (auto &x : interfaces()) { char p[80] = {}; strncpy_s(p, 16, x.name.c_str(), _TRUNCATE); memcpy(p + 16, &x.index, 4); memcpy(p + 20, &x.flags, 4); memcpy(p + 24, &x.mtu, 4); memcpy(p + 28, &x.ip, 4); memcpy(p + 32, &x.mask, 4); p[36] = x.has_ip; memcpy(p + 40, x.mac, 6); memcpy(p + 48, &x.in, 8); memcpy(p + 56, &x.out, 8); s.append(p, 80); }
+    return s;
+}
+i64 inet_socket_for(HANDLE process, int family, int type, int protocol, std::string &info) {
+    if (family != AF_INET && family != AF_INET6 || type != SOCK_STREAM && type != SOCK_DGRAM || protocol != 0 && protocol != IPPROTO_TCP && protocol != IPPROTO_UDP) return -E_PERM; WSADATA d; static int started = WSAStartup(0x202, &d);
+    SOCKET s = WSASocketW(family, type, protocol, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT); if (s == INVALID_SOCKET) return error();
+    WSAPROTOCOL_INFOW i; i64 r = WSADuplicateSocketW(s, GetProcessId(process), &i) ? error() : 0; closesocket(s); info.assign((char *)&i, sizeof i); return r;
+}
+static SOCKET new_socket(int family, int type, int protocol) {
+    if (!boxed) return WSASocketW(family, type, protocol, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    i64 e; std::string s = told(N_SOCKET, family, type, protocol, &e); if (s.size() != sizeof(WSAPROTOCOL_INFOW)) { WSASetLastError(e == -97 ? WSAEAFNOSUPPORT : e == -24 ? WSAEMFILE : WSAEACCES); return INVALID_SOCKET; }
+    return WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, (WSAPROTOCOL_INFOW *)s.data(), 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+}
+// What Windows' network library reads and opens once (its list of protocols, the driver's helper for connections that nobody waits for), as long as this process still may
+void inet_before_box() {
+    WSADATA d; WSAStartup(0x202, &d); HANDLE event = CreateEventW(0, FALSE, FALSE, 0);
+    for (int family : {AF_INET, AF_INET6}) for (int type : {SOCK_STREAM, SOCK_DGRAM}) {
+        SOCKET s = WSASocketW(family, type, 0, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT); if (s == INVALID_SOCKET) continue; WSAEventSelect(s, event, FD_CONNECT | FD_READ); sockaddr_storage to = {}; to.ss_family = (short)family;
+        if (family == AF_INET) ((sockaddr_in &)to).sin_addr.s_addr = htonl(INADDR_LOOPBACK), ((sockaddr_in &)to).sin_port = htons(9); else ((sockaddr_in6 &)to).sin6_addr = in6addr_loopback, ((sockaddr_in6 &)to).sin6_port = htons(9);
+        connect(s, (sockaddr *)&to, family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6)); closesocket(s);
+    }
+    CloseHandle(event);
 }
 static i64 interface_ioctl(u64 what, u8 *r) {           // struct ifreq: the name, then a union
     auto l = interfaces(); if (what == 0x8912) {        // SIOCGIFCONF
@@ -176,7 +204,7 @@ bool inet_syscall(Thread *, u32 nr, const u64 *a, i64 &ret) {
         if (a[0] == 1) return false;
         if (a[0] != 2 && a[0] != 10) { ret = -97; return true; }     // netlink and others
         int type = (int)a[1] & 15, af = a[0] == 2 ? AF_INET : AF_INET6; WSADATA d; static int started = WSAStartup(0x202, &d); if (type != 1 && type != 2) { ret = -E_PERM; return true; }
-        SOCKET s = WSASocketW(af, type == 1 ? SOCK_STREAM : SOCK_DGRAM, a[2] == 1 || a[2] == 58 ? 0 : (int)a[2], 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT); if (s == INVALID_SOCKET) { ret = error(); return true; }
+        SOCKET s = new_socket(af, type == 1 ? SOCK_STREAM : SOCK_DGRAM, a[2] == 1 || a[2] == 58 ? 0 : (int)a[2]); if (s == INVALID_SOCKET) { ret = error(); return true; }
         DWORD off = 0, n; if (af == AF_INET6) setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (char *)&off, 4); if (type == 2) WSAIoctl(s, SIO_UDP_CONNRESET, &off, 4, 0, 0, &n, 0, 0);
         ret = fd_put(wrap(s, type, (int)a[1], type == 2 ? OUT_ : 0), a[1] & CLOEXEC_); return true;
     }

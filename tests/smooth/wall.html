@@ -1,0 +1,31 @@
+<!doctype html><meta charset=utf-8><title>Wall</title>
+<!-- A wall of short films as the front pages of design tools have it, for native/tests/smooth.py: each film loads when it comes near the window, plays round and round without sound while
+     it is seen and stops after. Above it a fixed bar, a row of names that never stops moving, headlines that come in as they are reached. ?films=N in a row, ?none: pictures instead of films.
+     ?busy=MS: a script that takes the page's thread for so long again and again; ?listen: the page listens to the wheel and could stop it. -->
+<style>
+*{box-sizing:border-box}html{background:#fff;color:#000;font:18px/26px Helvetica,Arial,sans-serif}body{margin:0;overflow-x:hidden}#m{position:fixed;left:0;top:0;width:4px;height:4px;background:#f0f;z-index:9}
+header{position:sticky;top:0;height:78px;background:#fff;border-bottom:1px solid #ccc;z-index:5;padding:26px 180px;display:flex;gap:32px}header b{flex:1}header i{font-style:normal;background:#000;color:#fff;border-radius:8px;padding:10px 20px;margin-top:-10px}
+h1{font-size:88px;line-height:92px;letter-spacing:-3px;margin:80px 180px 40px;font-weight:400}h2{font-size:56px;line-height:60px;font-weight:400;margin:110px 180px 36px;opacity:0;transform:translateY(40px);transition:opacity .6s,transform .6s}h2.in{opacity:1;transform:none}
+.names{overflow:hidden;height:70px;margin:40px 0;border:solid #ddd;border-width:1px 0}.names div{display:flex;width:max-content;animation:go 40s linear infinite}.names span{font-size:30px;line-height:68px;padding:0 44px;white-space:nowrap}@keyframes go{to{transform:translateX(-50%)}}
+.row{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:16px;margin:0 180px 16px}.tile{position:relative;aspect-ratio:4/5;border-radius:4px;overflow:hidden;background:#e6e6e6}.tile video,.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.tag{position:absolute;left:24px;right:24px;bottom:24px;background:#fff;border-radius:14px;box-shadow:0 2px 14px #0003;padding:14px 20px;font-size:16px}
+.text{margin:0 180px;columns:2;column-gap:60px}
+</style><div id=m></div><header><b>&#9679; Wall</b><span>Products</span><span>Solutions</span><span>Community</span><span>Pricing</span><i>Get started</i></header>
+<h1>Think bigger. Build faster. Look twice at everything.</h1><div class=names><div id=names></div></div><main id=all></main>
+<script>
+const o = new URLSearchParams(location.search), n = +(o.get('films') || 4), words = 'every team draws its own way from the first idea to the last corner of a page and nobody has to wait for somebody else to finish'.split(' '); let html = ''
+document.documentElement.style.setProperty('--n', n); names.innerHTML = (r => r + r)('Northwind Contoso Fabrikam Litware Adatum Proseware Tailspin Wingtip Fourth&nbsp;Coffee Humongous'.split(' ').map(x => `<span>${x}</span>`).join(''))
+for (let r = 0; r < 9; r++) {
+    if (r % 3 == 0) html += `<h2>${words.slice(r, r + 6).join(' ')}</h2>`; html += '<div class=row>'
+    for (let i = 0; i < n; i++) html += `<div class=tile>${o.has('none') ? `<img src=picture-${r * n + i}-480x600.jpg>` : `<video muted loop playsinline preload=none data-src="wall${(r * n + i) % 4}.mp4?slow&${r * n + i}"></video>`}${i % 2 ? '' : `<div class=tag>${words[(r + i) % 20]} ${words[(r * 5 + i) % 20]}</div>`}</div>`
+    html += '</div>'; if (r % 3 == 2) html += `<div class=text>${Array.from({ length: 160 }, (_, i) => words[(i * 7 + r) % words.length]).join(' ')}</div>`
+}
+all.innerHTML = html
+const near = new IntersectionObserver(l => l.forEach(e => { const v = e.target; if (e.isIntersecting && !v.src) { v.src = v.dataset.src; v.load() } }), { rootMargin: '400px' }), seen = new IntersectionObserver(l => l.forEach(e => { e.isIntersecting ? e.target.play().catch(() => { }) : e.target.pause() }), { threshold: .1 })
+document.querySelectorAll('video').forEach(v => { near.observe(v); seen.observe(v) }); const come = new IntersectionObserver(l => l.forEach(e => e.target.classList.toggle('in', e.isIntersecting))); document.querySelectorAll('h2').forEach(h => come.observe(h))
+let last = performance.now(), stops = [], turns = 0; (function on() { const t = performance.now(); if (t - last > 50) stops.push(Math.round(t - last)); last = t; turns++; requestAnimationFrame(on) })()
+const q = () => { const l = [...document.querySelectorAll('video')].filter(v => !v.paused), c = l.map(v => v.getVideoPlaybackQuality()); return { films: l.length, moving: l.filter(v => v.readyState > 2).length, all: c.reduce((a, x) => a + x.totalVideoFrames, 0), lost: c.reduce((a, x) => a + x.droppedVideoFrames, 0) } }
+setInterval(() => fetch('said', { method: 'POST', body: JSON.stringify({ stops, turns, y: scrollY, high: document.body.scrollHeight, t: performance.now(), ...q() }) }), 500)
+if (o.has('listen')) addEventListener('wheel', () => { }, { passive: false })
+if (+o.get('busy')) setInterval(() => { const end = performance.now() + +o.get('busy'); while (performance.now() < end); }, +o.get('busy') + 30)
+</script>

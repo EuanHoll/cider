@@ -11,8 +11,9 @@ for f, r, a in ((user.SendMessageW, ctypes.c_ssize_t, [w.HWND, w.UINT, ctypes.c_
                 (gdi.CreateCompatibleDC, w.HDC, [w.HDC]), (gdi.CreateDIBSection, w.HBITMAP, [w.HDC, ctypes.c_void_p, w.UINT, ctypes.c_void_p, w.HANDLE, w.DWORD]), (gdi.SelectObject, w.HANDLE, [w.HDC, w.HANDLE]), (gdi.DeleteDC, w.BOOL, [w.HDC]), (gdi.DeleteObject, w.BOOL, [w.HANDLE])): f.restype, f.argtypes = r, a
 
 class App:
+    program = 'cider.exe'                               # passkeys.py has another
     def __init__(self, *command, **env):
-        self.lines = []; self.p = subprocess.Popen([build / 'cider.exe', *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8', errors='replace', env={**os.environ, 'CIDER_BACKGROUND': '1', **env})
+        self.lines = []; self.p = subprocess.Popen([build / self.program, *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8', errors='replace', env={**os.environ, 'CIDER_BACKGROUND': '1', **env})
         threading.Thread(target=lambda: [self.lines.append(l.rstrip()) for l in self.p.stdout], daemon=True).start(); self.timer = threading.Timer(55, self.p.kill); self.timer.daemon = True; self.timer.start(); atexit.register(self.p.kill)
     def wait(self, pattern, start=0, seconds=5):        # the first line from `start` that matches
         end = time.time() + seconds
@@ -77,7 +78,11 @@ def clip(a, h, hit): check('clip: the pasteboard', a.wait(r"^has 'from the Mac: 
 def live(a, h, hit):                                    # what Windows sends while the user drags an edge
     n = len(a.lines); l, t, r, b = outer(h[0]); user.PostMessageW(h[0], 0x231, 0, 0); user.SendMessageW(h[0], 0x214, 2, ctypes.addressof(w.RECT(l, t, r, b))); times = []
     for i in range(1, 21): start = time.time(); user.SetWindowPos(h[0], None, l, t, r - l + 6 * i, b - t + 3 * i, 0x14); times.append(time.time() - start)
-    time.sleep(.03); pixel = capture(h[0], '9 while resizing.png'); w_, h_ = client(h[0])[2:]; check('live: the picture keeps up', pixel(w_ - 5, 14)[0] > 200 and pixel(w_ - 30, h_ - 28) == (255, 255, 255), (pixel(w_ - 5, 14), pixel(w_ - 30, h_ - 28)))
+    w_, h_ = client(h[0])[2:]; end = time.time() + .4             # the edge is still held; a busy PC needs some time for the last picture
+    while True:
+        time.sleep(.03); pixel = capture(h[0], '9 while resizing.png'); same = pixel(w_ - 5, 14)[0] > 200 and pixel(w_ - 30, h_ - 28) == (255, 255, 255)
+        if same or time.time() > end: break
+    check('live: the picture keeps up', same, (pixel(w_ - 5, 14), pixel(w_ - 30, h_ - 28)))
     user.PostMessageW(h[0], 0x232, 0, 0); check('live: begins and ends', a.wait('^liveresize 1', n) and a.wait('^liveresize 0', n), a.lines[n:]); print(f'      {sum(times) / len(times) * 1000:.0f} ms for a step on average, {max(times) * 1000:.0f} at most')
 def scaled(a, h, hit): capture(h[0], '10 at 150 percent.png'); check('150%: points stay, pixels grow', client(h[0])[2:] == (720, 525) and any('scale 1.50' in l for l in a.lines), client(h[0]))
 

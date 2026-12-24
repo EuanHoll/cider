@@ -30,16 +30,25 @@ static NSInteger highlight(NSTableRowView *self, SEL s) { return quiet ? NSTable
 static BOOL making;
 static void (*old_displayRect)(NSView *, SEL, NSRect);
 // And where several parts of a window change at once, views between them were drawn over themselves: they lie in the box around the parts, but in none
-// of them, so nothing under them was painted first.
-static NSView *parent;                                  // the view that is being drawn with its subviews
+// of them, so nothing under them was painted first. What counts is all that was painted under a view, not only what its superview was asked for: that one can have few parts of its own
+// while the window's background was painted anew behind all of it (half the texts of the sheet for a new profile were gone).
+struct level { NSView *view; struct level *under; NSRect *painted; NSInteger n; BOOL known; };     // a view that is being drawn with its subviews; the places are the window's
+static struct level *level;
+static void know(struct level *l) {                     // asked for with the first subview: a view keeps its answer until it draws, so one that was left out once stayed away
+    if (l->known) return; l->known = YES; BOOL alone = !l->under || l->view.layer, opaque = l->view.isOpaque; const NSRect *parts = NULL; NSInteger n = 0, below = 0;
+    if (!alone) { know(l->under); below = l->under->n; if (!l->under->painted) return; } if (alone || opaque) [l->view getRectsBeingDrawn:&parts count:&n];
+    if ((alone || opaque) && !parts) return; l->painted = malloc(sizeof(NSRect) * (n + below + 1)); if (below) memcpy(l->painted, l->under->painted, sizeof(NSRect) * below);
+    for (NSInteger i = 0; i < n; i++) l->painted[below + i] = [l->view convertRect:parts[i] toView:nil]; l->n = below + n;
+}
 static void displayRect(NSView *self, SEL s, NSRect r) {
     if (making && self.superview) return;
-    NSView *was = parent; if (was && self.superview == was && !self.layer && !self.isOpaque) {
-        const NSRect *parts = NULL; NSInteger n = 0; [was getRectsBeingDrawn:&parts count:&n]; NSRect all = NSZeroRect;   // not self: a view keeps its answer until it draws, so one that was left out once stayed away
-        for (NSInteger i = 0; parts && i < n; i++) all = NSUnionRect(all, NSIntersectionRect([was convertRect:parts[i] toView:self], self.bounds));
-        if (parts) r = NSIntersectionRect(r, all);
+    struct level *was = level, now = { self, was && self.superview == was->view ? was : NULL };
+    if (now.under && !self.layer && !self.isOpaque) {
+        know(was); NSRect all = NSZeroRect;
+        for (NSInteger i = 0; i < was->n; i++) all = NSUnionRect(all, NSIntersectionRect([self convertRect:was->painted[i] fromView:nil], self.bounds));
+        if (was->painted) r = NSIntersectionRect(r, all);
     }
-    parent = self; @try { old_displayRect(self, s, r); } @finally { parent = was; }
+    level = &now; @try { old_displayRect(self, s, r); } @finally { level = was; free(now.painted); }
 }
 static void (*theirRow)(NSTableView *, SEL, NSInteger, NSRect);
 static void old_drawRow(NSTableView *self, SEL s, NSInteger row, NSRect clip) { making = YES; @try { theirRow(self, s, row, clip); } @finally { making = NO; } }

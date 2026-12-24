@@ -21,10 +21,11 @@
 #import "DarlingWindowPresentation.h"
 #import "NSCGSDraggingManager.h"
 #include "win.h"
+#include "Dragging.m"
 
 static const CGFloat titlebar_height = 28;             // as on macOS 11 and later
 enum { WINDOWS_KIND = 3 };                                // what the CoreGraphics side calls its connection
-static const NSUInteger buttons_only = NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskClosable;
+static const NSUInteger buttons_only = NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView;     // these mean nothing without a title
 
 @interface CGSWindow (Zoom)
 - (BOOL) zoomToplevel;                                   // CoreGraphics.m has these
@@ -249,8 +250,8 @@ static void toplevel_event(CGSWindow *window, const CGSToplevelEvent *e, void *s
 - (NSUInteger) styleMask { return _style; }
 - (void) setStyleMask: (NSUInteger) style { [self updateStyle: style first: NO]; if (_shown) [self strip]; }
 - (void) setTitlebarKind: (int) kind { _bar = kind; [_window setToplevelTitlebarKind: kind]; [self titlebar]; }
-- (void) corners {                                      // a menu's: Windows rounds it and gives it a shadow
-    _radius = [_delegate respondsToSelector: @selector(_shapedCornerRadius)] ? [_delegate _shapedCornerRadius] : 0; if (_bar == kCGSToplevelTitlebarNone) [_window setToplevelCornerRadius: _radius];
+- (void) corners {                                      // a menu's or a sheet's: Windows rounds it and gives it a shadow
+    _radius = [_delegate respondsToSelector: @selector(_shapedCornerRadius)] ? [_delegate _shapedCornerRadius] : [_delegate styleMask] & NSDocModalWindowMask ? 12 : 0; if (_bar == kCGSToplevelTitlebarNone) [_window setToplevelCornerRadius: _radius];
 }
 
 - (void) titlebar {
@@ -544,13 +545,18 @@ static CGFloat bar_height(NSUInteger s) { return s & NSWindowStyleMaskTitled && 
     static uint16_t text[32768]; int64_t n; id d = [NSApp delegate];
     while ((n = W(WIN_ADDRESS, .p = text, .a = 32768))) if ([d respondsToSelector: @selector(application:openFile:)]) [d application: NSApp openFile: [NSString stringWithCharacters: text length: n]];
 }
+static void redraw(NSView *v) { [v setNeedsDisplay: YES]; for (NSView *s in [v subviews]) redraw(s); }      // AppKit only does it for views that ask what the look is
 - (void) nativeConnectionEvent: (void *) event {        // the cursor and the tracking areas follow the pointer
     const struct win_event *e = event; if (e->kind == WE_NOTE) { [[NSNotificationCenter defaultCenter] postNotificationName: @"CiderNoteClicked" object: nil userInfo: @{@"number": @(e->code)}]; return; }
+    if (e->kind == WE_LOOK) { [NSApp performSelector: sel_registerName("_systemAppearanceDidChange")]; for (NSWindow *w in [NSApp windows]) redraw([[w contentView] superview] ?: [w contentView]); return; }
+    if (e->kind == WE_DRAGGED) { drag_returns(e->code); return; }
     if (e->kind == WE_OPEN) { [self performSelector: @selector(openAddresses) withObject: nil afterDelay: 0]; return; }
     WindowsWindow *w = [self windowForHandle: e->window]; if (!w) return;
+    if (e->kind == WE_DROP) { drop_event(e, [w delegate]); return; }
     if (e->kind == WE_LEAVE) { [w pointer: CGPointMake(-1, -1) inside: NO]; [[w delegate] platformWindowSetCursorEvent: w]; return; }
     if (e->kind != WE_MOUSE) return;
     [w pointer: CGPointMake(e->wx, e->wy) inside: YES]; if (e->code >= 0) return;
+    if (e->buttons & 1 && dragged) drag_leaves();
     [self pointerMoved]; if (e->buttons || [[w delegate] acceptsMouseMovedEvents]) [[w delegate] platformWindowSetCursorEvent: w];
 }
 - (BOOL) nativeConnectionWillPostPointerEvent: (CGEventRef) event forXEvent: (void *) from {
@@ -589,7 +595,14 @@ static int find_place(id self, SEL s, double *to, BOOL again) { return (int) W(W
 static long read_text(id self, SEL s, void *question) { return W(WIN_READ, .p = question); }        // for compat/livetext.m, from any thread
 static BOOL (*old_open_url)(id, SEL, NSURL *);
 static BOOL open_url(id self, SEL s, NSURL *u) { if (W(WIN_WRITE_TO, .p = (void *) ([[u absoluteString] UTF8String] ?: ""))) return YES; return [u isFileURL] ? reveal([u path]) : old_open_url ? old_open_url(self, s, u) : NO; }
+// A Mac's dark mode is the user default AppleInterfaceStyle. Windows' setting stands in for it as long as nothing else is stored there.
+static NSAppearance *(*old_look)(id, SEL);
+static NSAppearance *system_look(id self, SEL s) {
+    static int last; int now = (int) W(WIN_DARK); if (now != last) { last = now; [[NSUserDefaults standardUserDefaults] registerDefaults: @{@"AppleInterfaceStyle": now ? @"Dark" : @"Light"}]; }
+    return old_look(self, s);
+}
 __attribute__((constructor)) static void explorer(void) {
+    Method look = class_getInstanceMethod([NSApplication class], sel_registerName("_deriveSystemAppearance")); if (look) { old_look = (void *) method_getImplementation(look); method_setImplementation(look, (IMP) system_look); }
     class_replaceMethod([NSSavePanel class], @selector(beginSheetModalForWindow:completionHandler:), (IMP) begin_files, "v@:@@"); class_replaceMethod([NSSavePanel class], @selector(beginWithCompletionHandler:), (IMP) begin_files_alone, "v@:@");
     Class c = objc_getClass("MacWorkspace") ?: [NSWorkspace class]; Method m = class_getInstanceMethod(c, @selector(openURL:)); old_open_url = m ? (void *) method_getImplementation(m) : NULL;
     class_replaceMethod(c, sel_registerName("_ciderNote:text:number:"), (IMP) show_note, "v@:@@q");

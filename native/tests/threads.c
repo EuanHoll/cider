@@ -34,6 +34,8 @@ static void *holder(void *a) {
 // Asks the kernel things while signals keep arriving: a handler must never run between a request and its answer.
 // (One kind of signal for each thread: Darling lets two kinds interrupt each other without end, on Linux too.)
 extern unsigned host_self_trap(void); static void *asker(void *a) { long wrong = 0; unsigned host = host_self_trap(); while (!stop) wrong += host_self_trap() != host; return (void *)wrong; }
+// Keeps values in the 128 bytes below rsp, as functions that call nobody do, while a page is touched for the first time; how many of them are gone.
+int below(char *page); __asm__(".globl _below\n_below: movq $-1, %rax\n .set i, 1\n .rept 16\n movq %rax, -8*i(%rsp)\n .set i, i+1\n .endr\n movb $1, (%rdi)\n xorl %eax, %eax\n .set i, 1\n .rept 16\n cmpq $-1, -8*i(%rsp)\n setne %cl\n movzbl %cl, %ecx\n addl %ecx, %eax\n .set i, i+1\n .endr\n ret\n");
 int main(void) { setvbuf(stdout, 0, _IONBF, 0);
     pthread_t t[8]; pthread_key_create(&key, gone);
     for (long i = 0; i < 8; i++) CHECK(pthread_create(&t[i], 0, add, (void *)(i + 1)) == 0);
@@ -49,6 +51,7 @@ int main(void) { setvbuf(stdout, 0, _IONBF, 0);
     pthread_create(&t[0], 0, sleeper, 0); usleep(200000); pthread_kill(t[0], SIGUSR1); void *r; pthread_join(t[0], &r); CHECK(r); CHECK(caught == 2);
     struct sigaction sv = {.sa_sigaction = on_segv, .sa_flags = SA_SIGINFO}; sigaction(SIGSEGV, &sv, 0); sigaction(SIGBUS, &sv, 0);
     char *p = mmap(0, 4096, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0); if (!sigsetjmp(jump, 1)) { *p = 1; CHECK(0); } CHECK(caught == 3); printf("signals ok\n");
+    char *fresh = mmap(0, 64 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); int lost = 0; for (int i = 0; i < 64; i++) { raise(SIGUSR1); lost += below(fresh + (i << 20)); } CHECK(lost == 0); printf("below the stack pointer: %d lost\n", lost);
     signal(SIGUSR2, wipe); pthread_create(&t[0], 0, holder, 0); for (int i = 0; i < 3000; i++) { pthread_kill(t[0], SIGUSR2); usleep(20); } stop = 1; pthread_join(t[0], &r); printf("registers after %d signals: %ld wrong\n", (int)wiped, (long)r); CHECK(!r && wiped > 100);
     stop = 0; for (int i = 0; i < 4; i++) pthread_create(&t[i], 0, asker, 0); for (int i = 0; i < 20000; i++) pthread_kill(t[i % 4], i % 2 ? SIGUSR1 : SIGUSR2); stop = 1; for (int i = 0; i < 4; i++) { pthread_join(t[i], &r); CHECK(!r); } printf("requests ok\n");
     __block atomic_int done = 0; dispatch_apply(1000, dispatch_get_global_queue(0, 0), ^(size_t i) { done++; }); CHECK(done == 1000); printf("dispatch_apply ok\n");

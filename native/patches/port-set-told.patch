@@ -1,0 +1,17 @@
+diff --git a/duct-tape/src/kqchan.c b/duct-tape/src/kqchan.c
+--- a/duct-tape/src/kqchan.c
++++ b/duct-tape/src/kqchan.c
+@@ -120,6 +120,13 @@ bool dtape_kqchan_mach_port_fill(dtape_kqchan_mach_port_t* kqchan, dtape_thread_
+ 	return result;
+ };
+ 
++// The owner has dropped a notification without reading: the waiter of a port set must not go on waiting for that.
++void dtape_kqchan_mach_port_told(dtape_kqchan_mach_port_t* kqchan) {
++	if (kqchan->waiter_read_semaphore) {
++		dtape_semaphore_up(kqchan->waiter_read_semaphore);
++	}
++};
++
+ bool dtape_kqchan_mach_port_has_events(dtape_kqchan_mach_port_t* kqchan) {
+ 	if (imq_is_set(kqchan->knote.kn_mqueue)) {
+ 		return ipc_mqueue_set_peek(kqchan->knote.kn_mqueue);

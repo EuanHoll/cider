@@ -2,6 +2,9 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
+// To compare: the file /usr/local/lib/old-ways of the Mac's root may name parts that are left as they were (services see no variables of ours).
+static inline BOOL SOWOldWay(const char *part) { char b[256] = " "; FILE *f = fopen("/usr/local/lib/old-ways", "r"); if (!f) return NO; size_t n = fread(b + 1, 1, 253, f); fclose(f); b[n + 1] = 0; char *p = b; while ((p = strstr(p, part))) { char c = p[strlen(part)]; if (p[-1] <= ' ' && c <= ' ') return YES; p++; } return NO; }
+
 // Stored properties. KVO-compliant because the setters follow the standard naming.
 #define SOW_OBJECT(get, set) \
     - (id)get { return objc_getAssociatedObject(self, @selector(get)); } \

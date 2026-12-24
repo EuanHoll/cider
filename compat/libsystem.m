@@ -21,3 +21,10 @@ INTERPOSE_SYM(sow_runTimeVersion, NSVersionOfRunTimeLibrary);
 extern int _qtn_proc_init_with_self(void *);
 static int sow_quarantineSelf(void *proc) { int e = _qtn_proc_init_with_self(proc); return e == -1 ? 0 : e; }
 INTERPOSE_SYM(sow_quarantineSelf, _qtn_proc_init_with_self);
+
+// JavaScriptCore stops a process's threads for a moment to clean its memory. On a Mac a thread that waits for a semaphore just goes on waiting; Darling's comes back with
+// "aborted", and WebKit then takes the other side for gone: a page heard its microphone for less than a second.
+#include <mach/mach.h>
+#include <mach/semaphore.h>
+static kern_return_t sow_semaphoreWait(semaphore_t s) { kern_return_t r; do r = semaphore_wait(s); while (r == KERN_ABORTED); return r; }
+INTERPOSE_SYM(sow_semaphoreWait, semaphore_wait);

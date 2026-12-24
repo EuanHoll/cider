@@ -1,6 +1,7 @@
 // NSPreferences and NSPreferencesModule: a settings window with a toolbar of panes, each pane loaded from its own nib.
 // stubs/AppKit.m declares the classes; the method names are the ones Safari calls or overrides.
 #import "sow.h"
+NSView *SOWPasswordPane(NSRect r);                      // passwordlist.m
 
 @interface NSPreferences : NSObject { @public NSWindow *_preferencesPanel; id _currentModule; NSMutableArray *_preferenceTitles, *_preferenceModules; }
 - (void)showPreferencesPanelForOwner:(id)owner;
@@ -101,13 +102,10 @@ static Class gClass; static NSPreferences *gShared;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(_fitPane:) object:view]; [self performSelector:@selector(_fitPane:) withObject:view afterDelay:0];
 }
 
-// The Passwords pane only points to Apple's Passwords app, with a SwiftUI view that can't be drawn here. Say what it means instead.
+// The Passwords pane only points to Apple's Passwords app, with a SwiftUI view that can't be drawn here. The list is our own (passwordlist.m).
 - (void)_explainPasswordsIn:(NSView *)view {
-    enum { kNote = 'pass' }; if (![_currentModule isKindOfClass:objc_getClass("PasswordsPreferences")] || [view viewWithTag:kNote]) return;
-    NSTextField *note = [NSTextField labelWithString:@"Passwords are kept in Apple’s Passwords app, which isn’t available on this computer."];
-    note.tag = kNote; note.textColor = [NSColor secondaryLabelColor]; [note sizeToFit]; note.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
-    NSSize all = view.bounds.size, size = note.frame.size; [note setFrameOrigin:NSMakePoint(round((all.width - size.width) / 2), round((all.height - size.height) / 2))];
-    [view addSubview:note];
+    if (![_currentModule isKindOfClass:objc_getClass("PasswordsPreferences")]) return; for (NSView *v in view.subviews) if ([v isKindOfClass:objc_getClass("SOWPasswordList")]) return;
+    [view addSubview:SOWPasswordPane(view.bounds)];
 }
 
 - (void)_selectModuleOwner:(NSPreferencesModule *)module {

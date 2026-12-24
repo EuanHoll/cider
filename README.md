@@ -16,7 +16,8 @@ Safari Technology Preview (Apple's x86-64 Mac build)
 
 ![Safari on Windows](docs/images/new-look.png)
 
-> **Warning:** Darling's sandbox enforces nothing, so a web page that breaks out of WebKit has all the rights of your account.
+> **Warning:** the native version shuts in the processes for pages and for the network, not yet the one for graphics ([docs/sandbox.md](docs/sandbox.md)), but this is young work that nobody else has examined: not the place for banking yet.
+> In WSL nothing is shut in: a web page that breaks out of WebKit has all the rights of your account.
 > Use it to try things out, not for passwords or banking.
 
 ## Two ways to run it

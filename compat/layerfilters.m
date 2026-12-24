@@ -164,6 +164,7 @@ static BOOL within(CALayer *l, CFTimeInterval now, const double *parent, double 
     moveBy(m, -b.size.width * a.x, -b.size.height * a.y); if (l.geometryFlipped) { moveBy(m, 0, b.size.height); for (int i = 4; i < 8; i++) m[i] = -m[i]; } moveBy(m, -b.origin.x, -b.origin.y); return l.geometryFlipped;
 }
 
+static void drawn(CALayer *l) { [l displayIfNeeded]; for (CALayer *s in l.sublayers) drawn(s); }  // nobody else asks a mask, nor what is in it: the soft edge of a long address was a gradient that never came
 static __thread CALayer *inside;                         // the layer whose filters are being taken care of
 static void (*old_layer)(id, SEL, CALayer *, CFTimeInterval, CGFloat, BOOL, const double *, Frame *, Clip *);
 static void layer(id self, SEL s, CALayer *l, CFTimeInterval now, CGFloat opacity, BOOL flipped, const double *parent, Frame *f, Clip *clip) {
@@ -171,7 +172,7 @@ static void layer(id self, SEL s, CALayer *l, CFTimeInterval now, CGFloat opacit
     if (l == inside || (!mask && !l.filters.count && !shaded(l)) || !tools || l.hidden || opacity <= 0 || l.opacity <= 0 || (!mask && [l isKindOfClass:objc_getClass("CABackdropLayer")]) || !use(1)) { old_layer(self, s, l, now, opacity, flipped, parent, f, clip); return; }
     glUseProgram(0); double scale = pixels(parent, f); Place outer = here, r = clip->scissor ? part(clip->box[0], clip->box[1], clip->box[0] + clip->box[2], clip->box[1] + clip->box[3], reach(l, scale)) : part(0, 0, here.w, here.h, 0); if (r.w <= 0 || r.h <= 0) return;
     double m[16]; BOOL turned = mask && within(l, now, parent, m) != flipped;
-    [mask displayIfNeeded]; if ([mask isKindOfClass:objc_getClass("CAShapeLayer")]) turned = mask.contentsAreFlipped;  // a mask has no layer above it, so a shape doesn't know that it is upside down
+    if (mask) drawn(mask); if ([mask isKindOfClass:objc_getClass("CAShapeLayer")]) turned = mask.contentsAreFlipped;  // a mask has no layer above it, so a shape doesn't know that it is upside down
     enter(); Picture p = picture(r.w, r.h); r.target = p.target; r.x += outer.x; r.y += outer.y; int x = r.x - outer.x, y = r.y - outer.y; here = r;
     Frame g = *f; g.viewport[0] -= x; g.viewport[1] -= y; glViewport(g.viewport[0], g.viewport[1], g.viewport[2], g.viewport[3]); glDisable(0x0C11); clear(); glEnable(0x0C11); glScissor(0, 0, r.w, r.h);
     Clip all = *clip; all.scissor = YES; all.box[0] = all.box[1] = 0; all.box[2] = r.w; all.box[3] = r.h; CALayer *was = inside; inside = l; g.valid = NO; old_layer(self, s, l, now, opacity, flipped, parent, &g, &all); f->valid = NO; Picture seen = { 0 };
@@ -203,8 +204,8 @@ static void backdrop(id self, SEL s, CALayer *l, CGRect bounds, CGFloat opacity,
         double x = i & 1 ? bounds.size.width : 0, y = i & 2 ? bounds.size.height : 0, a[4], c[4]; for (int k = 0; k < 4; k++) a[k] = m[k] * x + m[4 + k] * y + m[12 + k]; for (int k = 0; k < 4; k++) c[k] = q[k] * a[0] + q[4 + k] * a[1] + q[8 + k] * a[2] + q[12 + k] * a[3];
         if (c[3] <= 0) { x0 = y0 = 0; x1 = here.w; y1 = here.h; break; } double X = f->viewport[0] + (c[0] / c[3] + 1) / 2 * f->viewport[2], Y = f->viewport[1] + (c[1] / c[3] + 1) / 2 * f->viewport[3]; x0 = MIN(x0, X); x1 = MAX(x1, X); y0 = MIN(y0, Y); y1 = MAX(y1, Y);
     }
-    if (clip->scissor) { x0 = MAX(x0, clip->box[0]); y0 = MAX(y0, clip->box[1]); x1 = MIN(x1, clip->box[0] + clip->box[2]); y1 = MIN(y1, clip->box[1] + clip->box[3]); }
-    if (x0 >= x1 || y0 >= y1 || opacity <= 0) return; Place outer = here, r = part(x0, y0, x1, y1, reach(l, scale)); if (r.w <= 0 || r.h <= 0 || !use(1)) return;
+    double ex = x0, ey = y0, fx = x1, fy = y1; if (clip->scissor) { x0 = MAX(x0, clip->box[0]); y0 = MAX(y0, clip->box[1]); x1 = MIN(x1, clip->box[0] + clip->box[2]); y1 = MIN(y1, clip->box[1] + clip->box[3]); }
+    if (x0 >= x1 || y0 >= y1 || opacity <= 0) return; double more = reach(l, scale); Place outer = here, r = part(MAX(x0 - more, ex), MAX(y0 - more, ey), MIN(x1 + more, fx), MIN(y1 + more, fy), 0); if (r.w <= 0 || r.h <= 0 || !use(1)) return;  // only what the layer itself covers, or a button beside it colours its edge
     enter(); plain(); Picture p = picture(r.w, r.h); glBindTexture(0x0DE1, p.texture); glBindFramebuffer(0x8CA8, page); glCopyTexSubImage2D(0x0DE1, 0, 0, 0, outer.x + r.x, outer.y + r.y, r.w, r.h);
     if (outer.target != page) {                         // inside a group (round corners, a filter): what that has so far lies over the page
         Picture over = picture(r.w, r.h); glBindTexture(0x0DE1, over.texture); glBindFramebuffer(0x8CA8, outer.target); glCopyTexSubImage2D(0x0DE1, 0, 0, 0, r.x, r.y, r.w, r.h); glBindFramebuffer(0x8CA9, p.target); glEnable(0x0BE2); glBlendFunc(1, 0x0303);

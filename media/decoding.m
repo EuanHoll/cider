@@ -46,6 +46,19 @@ GIVE(OSStatus, VTDecompressionSessionCreate, (CFAllocatorRef a, CMVideoFormatDes
 GIVE(OSStatus, VTDecompressionSessionDecodeFrameWithMultiImageCapableOutputHandler, (VTDecompressionSessionRef session, CMSampleBufferRef sample, VTDecodeFrameFlags flags, VTDecodeInfoFlags *info, Handler handler)) {
     if (!session || !sample || !handler) return kVTParameterErr; if (info) *info = kVTDecodeInfo_Asynchronous;
     SOWDecoding *d = [of(session) retain];
+    // The pictures of a call come without a time and a size of their own, only with one to be shown at (which is the sender's count, not seconds). They are never reordered.
+    if (!CMTIME_IS_VALID(CMSampleBufferGetPresentationTimeStamp(sample))) {
+        CMSampleTimingInfo t = { kCMTimeInvalid, SOWTimeOf(sample), kCMTimeInvalid }; CMBlockBufferRef b = CMSampleBufferGetDataBuffer(sample); size_t n = b ? CMBlockBufferGetDataLength(b) : 0; CMSampleBufferRef timed = NULL; CMTime at = t.presentationTimeStamp; if (!CMTIME_IS_VALID(at)) at = t.presentationTimeStamp = kCMTimeZero;
+        if (!n || CMSampleBufferCreate(NULL, b, true, NULL, NULL, CMSampleBufferGetFormatDescription(sample), 1, 1, &t, 1, &n, &timed)) { [d release]; return kVTParameterErr; } CFRetain(session); handler = [handler copy];
+        dispatch_async(d->queue, ^{ @autoreleasepool {
+            __block BOOL told = NO;                    // a decoder that keeps pictures back gives each one's with a later call
+            OSStatus e = VTDecompressionSessionDecodeFrameWithOutputHandler(session, timed, flags & ~kVTDecodeFrame_EnableAsynchronousDecompression, NULL, ^(OSStatus status, VTDecodeInfoFlags f, CVImageBufferRef image, CMTime when, CMTime l) {
+                if (told) return; told = YES; if (status || !image) LOG("decoding for a call: %d, %zu bytes", (int)status, n); handler(image ? 0 : status, image ? 0 : kVTDecodeInfo_FrameDropped, image, NULL, at, kCMTimeInvalid);
+            });
+            if (e && !told) { told = YES; LOG("decoding for a call: %d", (int)e); handler(e, kVTDecodeInfo_FrameDropped, NULL, NULL, at, kCMTimeInvalid); }
+            [handler release]; CFRelease(timed); CFRelease(session); [d release];
+        } }); return 0;
+    }
     // Protected: the renderer has Windows show it, and WebKit gets the piece's time with an empty picture. WebKit stops giving pieces when it has pictures for a
     // moment ahead; Windows' player needs more than that to begin. So the first picture comes at once and the others a second of film later, like a slow decoder's.
     if (SOWProtection(sample)) {

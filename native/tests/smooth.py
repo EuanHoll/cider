@@ -7,9 +7,15 @@ film[:NAME[-mse]]   a film from before its start (film.html): what shows in plac
 start:ADDRESS     a film on a site: its pauses on the screen from its first picture on
 resize[:ADDRESS]  the window's edges pulled at an even pace, on the start page or that page: how far the window and its picture are behind
 cards    rows of pictures as film sites have them (cards.html): a card grows under the pointer, the details open and close; best with --size 1920x1040. --seconds: so many rounds
+stream[:QUERY]    a live channel (stream.html): a film, a chat with moving pictures and cards, all in boxes that scroll. Left alone, then with the wheel turning (QUERY short: only that): pictures a second, frames
+         the film lost, the page's stops, the processor's time of each program; then how long a wheel's notch, a letter, a click and the pointer on a card take to show
+wall[:QUERY]      a front page that is a wall of films (wall.html): left alone, while the wheel turns, how long a notch takes to show; pictures a second, the page's stops, films' pictures lost, processor time
+         of each program and how often its threads began to run, in all and for each picture (this hardly depends on what else the PC does). QUERY films=6: so many in a row, none: pictures instead of films
+drawing[:QUERY]   a drawing program in one large WebGL picture (drawing.html), as Figma's files are: until its shaders are made and the first picture is there, for new and for known ones; the sheet moved by the wheel;
+         and whether shapes come out right. QUERY shaders=80, shapes=400
 tabs     Ctrl+Tab between open pages: how long until the other page is there, and what shows in between; sidebar: Safari's own animation
 In the background, like safari.py. Films: tests/smooth/make-film.sh build/smooth/films (in WSL)."""
-import ctypes, functools, http.server, io, os, re, pathlib, struct, subprocess, sys, threading, time; from ctypes import wintypes
+import ctypes, functools, http.server, io, json, os, re, pathlib, struct, subprocess, sys, threading, time; from ctypes import wintypes
 import collections, numpy as np
 from PIL import Image, ImageDraw, ImageFont
 here = pathlib.Path(__file__).resolve().parent; repo = here.parent.parent; args = sys.argv[1:]; sys.argv[1:] = []; os.environ.setdefault('CIDER_PROFILE', str(here.parent / 'build' / 'profile')); os.environ.setdefault('CIDER_SOUND', 'silent'); sys.path.insert(0, str(here)); from window import App, at, build, capture, client, outer, user, gdi; import profile
@@ -31,21 +37,31 @@ def painted(name):                                      # picture-NUMBER-WIDTHxH
         q = Image.new('RGBA', (625, 250)); d = ImageDraw.Draw(q); d.text((20, 60), 'Two Friends', 'white', ImageFont.truetype('arialbd.ttf', 96)); q.save(b, 'PNG'); return b.getvalue()
     w, h = size; q = Image.fromarray(r.integers(0, 255, (5, 8, 3), np.uint8)).resize((w, h), 3); fine = Image.fromarray(r.integers(0, 255, (h // 4, w // 4, 3), np.uint8)).resize((w, h), 3)
     q = Image.blend(q, fine, .25); d = ImageDraw.Draw(q); d.ellipse((w * .55, h * .15, w * .85, h * .9), tuple(map(int, r.integers(60, 255, 3)))); d.text((w * .06, h * .7), f'TITLE {n}', 'white', ImageFont.truetype('arialbd.ttf', h // 6)); q.save(b, 'JPEG', quality=85); return b.getvalue()
+@functools.cache
+def moving(name):                                       # emote-NUMBER.gif or .webp: small, on nothing, 20 pictures of 40 ms
+    n = int(re.findall(r'\d+', name)[0]); b = io.BytesIO(); q = []; c = [int(v) for v in np.random.default_rng(n).integers(90, 255, 3)]
+    for i in range(20):
+        p = Image.new('RGBA', (56, 56)); d = ImageDraw.Draw(p); a = i * 18 + n * 40; x = 6 * np.sin(np.radians(a)); d.ellipse((8 + x, 6, 48 + x, 50), (*c, 255)); d.pieslice((14 + x, 14, 42 + x, 44), a, a + 120, (20, 20, 30, 255)); q.append(p)
+    q[0].save(b, name.rsplit('.')[-1].upper(), save_all=True, append_images=q[1:], duration=40, loop=0, disposal=2, **({'lossless': True} if name.endswith('webp') else {})); return b.getvalue()
 drawing = threading.Lock()
 def drawn(name):
-    with drawing: return painted(name)
+    with drawing: return moving(name) if name.startswith('emote') else painted(name)
 class Page(http.server.SimpleHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *a): pass
     def do_GET(self):
-        p = self.path.split('?')[0].lstrip('/'); f = next((q for q in (repo / 'tests/smooth' / p, repo / 'build/smooth/films' / p) if p and q.is_file()), None); b = drawn(p) if re.match(r'(picture|name)-\d', p) else f.read_bytes() if f else b'<!doctype html><title>start</title>start'; r = self.headers.get('Range'); n = len(b); first, last = 0, n - 1
+        p = self.path.split('?')[0].lstrip('/'); f = next((q for q in (repo / 'tests/smooth' / p, repo / 'build/smooth/films' / p) if p and q.is_file()), None); b = drawn(p) if re.match(r'(picture|name|emote)-\d', p) else f.read_bytes() if f else b'<!doctype html><title>start</title>start'; r = self.headers.get('Range'); n = len(b); first, last = 0, n - 1
         if r: x, y = r[6:].split(',')[0].split('-'); first = int(x) if x else n - int(y); last = min(int(y) if x and y else n - 1, n - 1)
-        self.send_response(206 if r else 200); self.send_header('Content-Type', 'video/mp4' if p.endswith('.mp4') else 'image/' + p[-3:] if p[-4:] in ('.jpg', '.png') else 'text/html'); self.send_header('Cache-Control', 'max-age=600'); self.send_header('Content-Length', str(last + 1 - first)); self.send_header('Accept-Ranges', 'bytes')
+        self.send_response(206 if r else 200); self.send_header('Content-Type', 'video/mp4' if p.endswith('.mp4') else 'image/' + p.rsplit('.')[-1] if p[-4:] in ('.jpg', '.png', '.gif', 'webp') else 'text/html'); self.send_header('Cache-Control', 'max-age=600'); self.send_header('Content-Length', str(last + 1 - first)); self.send_header('Accept-Ranges', 'bytes')
         if r: self.send_header('Content-Range', f'bytes {first}-{last}/{n}')
-        self.end_headers()
-        try: self.wfile.write(b[first:last + 1])
+        self.end_headers(); slow = 'slow' in self.path      # as from far away: 16 KB at a time, 1.2 MB/s
+        try:
+            for i in range(first, last + 1, 16384 if slow else 1 << 30): self.wfile.write(b[i:min(last + 1, i + (16384 if slow else 1 << 30))]); slow and time.sleep(.013)
         except OSError: pass
-web = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Page); web.daemon_threads = True; threading.Thread(target=web.serve_forever, daemon=True).start(); base = f'http://127.0.0.1:{web.server_port}/'
+    def do_POST(self): web.said = json.loads(self.rfile.read(int(self.headers['Content-Length']))); self.send_response(204); self.send_header('Content-Length', '0'); self.end_headers()      # what a page tells
+class Web(http.server.ThreadingHTTPServer):
+    def handle_error(self, *a): pass                    # a page that goes drops its connections
+web = Web(('127.0.0.1', 0), Page); web.daemon_threads = True; threading.Thread(target=web.serve_forever, daemon=True).start(); base = f'http://127.0.0.1:{web.server_port}/'
 HEAD = struct.Struct('<QiiiiiiQQ')
 class Film:                                             # with Film(...) as f: ...; then f.t (times) and f.p (pictures: n, h, w, 4)
     def __init__(self, x, y, w, h, step=1): self.box = x, y, w, h, step
@@ -159,6 +175,68 @@ def scene_start(url):                                   # a film on a site: its 
     spacing('start, first 3 s', t[t < t[0] + 3]); spacing('start, later', t[t >= t[0] + 3]); look.show(t)
     if shots:                                           # what was on the screen, every 60 ms from half a second before the film
         k = np.searchsorted(f.t, t[0] - .5 + np.arange(60) * .06, 'right') - 1; q = [np.pad(f.p[max(0, x)], ((0, 2), (0, 2), (0, 0)), constant_values=(255 if x % 2 else 128)) for x in k]; picture('start', np.repeat(np.repeat(np.concatenate([np.concatenate(q[x:x + 10], 1) for x in range(0, 60, 10)]), 2, 0), 2, 1))
+def scene_stream(query):
+    from processes import processes
+    web.said = {}; go(base + 'stream.html' + (query and '?' + query), 3); x, y = corner(); z = user.GetDpiForWindow(main) / 96; end = clock() + 20
+    while clock() < end and web.said.get('t', 0) < 3 and 'none' not in query: time.sleep(.1)
+    X, Y, W, H = client(main); told = lambda: (time.sleep(.6), web.said)[1]; cpu = lambda: sum((collections.Counter({re.sub(r'\W.*', '', p[1].replace('com.apple.', '').replace('WebKit.', '')): p[6]}) for p in processes(opt['--instance'])), collections.Counter()); notch = lambda d, px, py: user.PostMessageW(main, 0x20a, ctypes.c_size_t(d << 16 & 0xffff0000), at(X + int(px), Y + int(py)))
+    lp = lambda r, f=.5: at(round(x + (r[0] + r[2] * f) * z), round(y + (r[1] + r[3] * f) * z)); q = told(); hx, hy = x + 300 * z, y + 300 * z
+    def part(name, act):
+        a, c, t = told(), cpu(), clock()
+        with Watch() as look, Film(0, 0, 1, 1) as f: act()
+        s = clock() - t; e, b = cpu(), told(); n = b['stops'][len(a['stops']):]; spacing('stream, ' + name, f.t); used = {k_: (v - c.get(k_, 0)) / s * 100 for k_, v in e.items()}
+        print(f"    film: {b['lost'] - a['lost']} of {b['all'] - a['all']} pictures lost | the page stopped {len(n)} times for over 50 ms, worst {max(n, default=0)} | processor {sum(used.values()):.0f}%: " + ', '.join(f'{k_} {v:.0f}' for k_, v in sorted(used.items(), key=lambda i: -i[1]) if v >= 1), flush=True); look.show(list(f.t))
+    def turn():                                         # down and up again by three notches, so that the film stays in sight
+        for i in range(int(seconds * 8)): notch(-120 if i // 3 % 2 == 0 else 120, hx, hy); time.sleep(.125)
+    part('left alone', lambda: time.sleep(seconds)); part('wheel turning', turn); time.sleep(1); q = told()
+    if 'short' in query: return
+    def answer(name, r, acts):                          # ms from an input to the first change in that part of the window
+        got = []; s = 4; box = int(x + r[0] * z) + 2, int(y + r[1] * z) + 2, max(1, int(r[2] * z - 4) // s), max(1, int(min(r[3] * z, H - y - r[1] * z) - 4) // s), s
+        for act in acts:
+            with Film(*box) as f: user.InvalidateRect(ctypes.c_void_p(main), None, False); time.sleep(.15); t = clock(); act(); time.sleep(.45)
+            i = max(1, np.searchsorted(f.t, t)); first = next((f.t[j] - t for j in range(i, len(f.t)) if (f.p[j] != f.p[i - 1]).any()), None); got.append(1000 * first if first else np.nan)
+        got = np.array(got); no = np.isnan(got).sum(); print(f'    {name:16} ' + (f'shows after {np.nanmedian(got):4.0f} ms, worst {np.nanmax(got):4.0f}' if no < len(got) else 'does not show') + (f'; {no} of {len(got)} did not show' if no else ''), flush=True)
+    mouse = lambda m, w_, p: user.PostMessageW(main, m, w_, p)
+    def click(r): p = lp(r); mouse(0x200, 0, p); mouse(0x201, 1, p); mouse(0x202, 0, p)
+    answer('a notch', q['cards'], [lambda d=d: notch(d, hx, hy) for d in (-120, 120) * 5]); click(q['say']); time.sleep(.4)
+    answer('a letter', q['say'], [lambda c=c: press(ord(c)) for c in 'ABCDEFGHIJ']); answer('a click', q['hit'], [lambda: click(q['hit'])] * 10)
+    answer('pointer on a card', q['card'], [lambda f=f: mouse(0x200, 0, lp(q['card'] if f else q['hit'])) for f in (1, 0) * 5]); picture('stream', whole())
+def used():                                             # processor time of each program so far; how often threads began to run, and the PC's own times
+    from processes import processes, switches
+    l = processes(opt['--instance']); r = collections.Counter()
+    for p in l: r[re.sub(r'\W.*', '', p[1].replace('com.apple.', '').replace('WebKit.', ''))] += p[6]
+    return r, switches({p[0] for p in l})
+def scene_wall(query):
+    web.said = {}; go(base + 'wall.html' + (query and '?' + query), 3); x, y = corner(); X, Y, W, H = client(main); end = clock() + 12; hx, hy = X + W // 2, Y + H * 2 // 3; notch = lambda d: user.PostMessageW(main, 0x20a, ctypes.c_size_t(d << 16 & 0xffff0000), at(hx, hy)); told = lambda: (time.sleep(.6), web.said)[1]
+    def part(name, act):
+        a, (c, w), t = told(), used(), clock()
+        with Watch() as look, Film(0, 0, 1, 1) as f: act()
+        s = clock() - t; (e, z), b = used(), told(); n = b['stops'][len(a['stops']):]; spacing('wall, ' + name, f.t); u = {k_: (v - c.get(k_, 0)) / s * 100 for k_, v in e.items()}; busy = z[1] - w[1]
+        print(f"    {b['films']} films, {b['moving']} of them move | the page: {(b['turns'] - a['turns']) / (b['t'] - a['t']) * 1000:.0f} pictures/s, stopped {len(n)} times for over 50 ms, worst {max(n, default=0)} | processor {sum(u.values()):.0f}%: " + ', '.join(f'{k_} {v:.0f}' for k_, v in sorted(u.items(), key=lambda i: -i[1]) if v >= 1)
+              + f' | threads began to run {(z[0] - w[0]) / s:.0f} times a second, {(z[0] - w[0]) / max(1, len(f.t)):.0f} for each picture; {sum(u.values()) / 100 * s / max(1, len(f.t)) * 1000:.0f} ms of processor for each | the PC {100 * busy / max(.01, busy + z[2] - w[2]):.0f}% busy', flush=True); look.show(list(f.t))
+    def turn(d, n):
+        for _ in range(n): notch(d); time.sleep(.0625)
+    part('left alone', lambda: time.sleep(seconds)); n = int(seconds * 16); part('wheel turning', lambda: turn(-120, n)); part('the same way back', lambda: turn(120, n)); time.sleep(1); picture('wall', whole()); got = []
+    for i in range(12):
+        with Film((x + 400) & ~3, y + 300, 40, 40, 8) as f:                 # the headline and what is below it: nothing there moves by itself
+            time.sleep(.1); t = clock(); notch(-120 if i % 2 == 0 else 120); time.sleep(.4)
+        i0 = max(1, np.searchsorted(f.t, t)); got.append(next((1000 * (f.t[j] - t) for j in range(i0, len(f.t)) if (f.p[j] != f.p[i0 - 1]).any()), np.nan))
+    print(f'    a notch shows after {np.nanmedian(got):.0f} ms, worst {np.nanmax(got):.0f}' + (f'; {np.isnan(got).sum()} did not show' if np.isnan(got).any() else ''), flush=True)
+def scene_drawing(query):
+    web.said = {}; X, Y, W, H = client(main); wheel = lambda d: user.PostMessageW(main, 0x20a, ctypes.c_size_t(d << 16 & 0xffff0000), at(X + W // 2, Y + H // 2)); opened = []
+    for name, more in ('new shaders', 'fresh'), ('known shaders', 'again=1'), ('known shaders', 'again=2'):
+        page = '?' + '&'.join(filter(None, (query, more))); go(base + 'drawing.html' + page, 0); end = clock() + 60
+        while not (web.said.get('page') == page and web.said.get('first')) and clock() < end: time.sleep(.2)
+        time.sleep(1); s = web.said; opened.append(s); print(f"drawing, {name}: made after {s.get('compiled', -1):.0f} ms, first picture after {s.get('first', -1):.0f} ms" + ''.join('; WRONG: ' + x for x in s.get('wrong', ['no picture'])), flush=True)
+    picture('drawing', whole()); a, (c, w), t = web.said, used(), clock(); n = int(seconds * 60)
+    with Watch() as look, Film(0, 0, 1, 1) as f:
+        for i in range(n): wheel(40 if i < n / 4 or i >= n * 3 / 4 else -40); time.sleep(.0155)
+    s = clock() - t; (e, z), b = used(), (time.sleep(.6), web.said)[1]; spacing('drawing, the sheet moved', f.t); u = {k_: (v - c.get(k_, 0)) / s * 100 for k_, v in e.items()}; busy = z[1] - w[1]; pictures = max(1, len(f.t))
+    print(f"    the page: {(b['turns'] - a['turns']) / s:.0f} pictures/s | processor {sum(u.values()):.0f}%: " + ', '.join(f'{k_} {v:.0f}' for k_, v in sorted(u.items(), key=lambda i: -i[1]) if v >= 1) + f'; {sum(u.values()) / 100 * s / pictures * 1000:.0f} ms for each picture | the PC {100 * busy / max(.01, busy + z[2] - w[2]):.0f}% busy', flush=True); look.show(list(f.t)); got = []
+    for i in range(12):
+        with Film((W // 2 - 300) & ~3, H // 2 - 200, 75, 50, 8) as f: time.sleep(.1); t = clock(); wheel(-120 if i % 2 == 0 else 120); time.sleep(.4)
+        i0 = max(1, np.searchsorted(f.t, t)); got.append(next((1000 * (f.t[j] - t) for j in range(i0, len(f.t)) if (f.p[j] != f.p[i0 - 1]).any()), np.nan))
+    print(f'    a notch shows after {np.nanmedian(got):.0f} ms, worst {np.nanmax(got):.0f}' + (f'; {np.isnan(got).sum()} did not show' if np.isnan(got).any() else ''), flush=True)
 def scene_cards(_):
     go(base + 'cards.html', 4); x, y = corner(); W, H = client(main)[2:]; s = 8; z = user.GetDpiForWindow(main) / 96; w, h = (W - x - 6) // s, (H - y - 1) // s; got = collections.defaultdict(list); lp = lambda px, py: at(x + round(px * z), y + round(py * z)); point = lambda px, py: user.PostMessageW(main, 0x200, 0, lp(px, py))
     def part(name, act, most=6):                        # the first of the picked points is the page's own mark: green while something moves, blue once it is there
