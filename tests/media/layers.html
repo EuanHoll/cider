@@ -1,4 +1,33 @@
-<!doctype html><meta charset=utf-8><title>Layers</title><style>div,img{width:80px;height:50px;margin:6px;display:inline-block;vertical-align:top}.p{background:url(base.png) 0 0/80px 50px}.w{will-change:transform}</style>
-<div class="p w"></div><div class=w>text</div><div class=w style="background:#cfc">text on green</div><img class=w src=base.png><div class=w style="background:red"></div><div class=w style="border:3px solid blue"></div>
-<div style="overflow:auto;height:60px;background:#eee">one<br>two<br>three<br>four<br>five<br>six</div><canvas id=c width=80 height=50 style="border:1px solid"></canvas>
-<pre id=log></pre><script src=report.js></script><script>const g = c.getContext('2d'); g.fillStyle = 'orange'; g.fillRect(5, 5, 50, 30); onload = () => setTimeout(() => say('READY'), 1500)</script>
+<!doctype html><meta charset="utf-8" /><title>Layers</title
+><style>
+    div,
+    img {
+        width: 80px;
+        height: 50px;
+        margin: 6px;
+        display: inline-block;
+        vertical-align: top;
+    }
+    .p {
+        background: url(base.png) 0 0/80px 50px;
+    }
+    .w {
+        will-change: transform;
+    }
+</style>
+<div class="p w"></div>
+<div class="w">text</div>
+<div class="w" style="background: #cfc">text on green</div>
+<img class="w" src="base.png" />
+<div class="w" style="background: red"></div>
+<div class="w" style="border: 3px solid blue"></div>
+<div style="overflow: auto; height: 60px; background: #eee">one<br />two<br />three<br />four<br />five<br />six</div>
+<canvas id="c" width="80" height="50" style="border: 1px solid"></canvas>
+<pre id="log"></pre>
+<script src="report.js"></script>
+<script>
+    const g = c.getContext("2d");
+    g.fillStyle = "orange";
+    g.fillRect(5, 5, 50, 30);
+    onload = () => setTimeout(() => say("READY"), 1500);
+</script>

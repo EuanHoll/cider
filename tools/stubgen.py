@@ -6,7 +6,14 @@ Every stub function logs "[gap] name" to stderr on first call and returns 0.
 A stub only gets Safari past the loader: it is a to-do marker, not an implementation.
 Real implementations go in stubs/<library>.m, which is compiled into that library in place of the stubs it provides.
 """
-import json, os, re, shutil, struct, subprocess, sys
+
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 root, needf, missf, softf, softfw, prefix, build = sys.argv[1:8]
@@ -14,18 +21,27 @@ need, miss = json.load(open(needf)), json.load(open(missf))
 # Classes Safari looks up by name at runtime, so they appear in no import table. Found by running it.
 for lib, names in json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'extra-stubs.json'))).items():
     miss['missing'].setdefault(lib, []).extend(names)
-FUNCTIONS = {'_NSColorControlAccentIsGraphite', '__CFHostGetTopLevelDomain', '_ASCLockupViewSizeGetEstimatedSize', '_CPCopyBundleIdentifierAndTeamFromApplicationIdentifier',
-             '_FCSafariHasWebSiteRestrictions'}  # known functions, whatever their name looks like
+FUNCTIONS = {
+    '_NSColorControlAccentIsGraphite',
+    '__CFHostGetTopLevelDomain',
+    '_ASCLockupViewSizeGetEstimatedSize',
+    '_CPCopyBundleIdentifierAndTeamFromApplicationIdentifier',
+    '_FCSafariHasWebSiteRestrictions',
+}  # known functions, whatever their name looks like
 FORCED = set()  # soft links are always constants, whatever their name looks like
 for lib, names in json.load(open(softf)).items():
-    miss['missing'].setdefault(lib, []).extend(names); FORCED.update(names)
-CONST = re.compile(r'^_+(k[A-Z]|AC[A-Z]|AKA|AKP|APSEnv|ASC[AL]|CN[A-Z]|CKRe|CalculateKey|FBSScene|FCSafari|LAAuth|LAError'
-                   r'|MOSettings|UTType|SWCService|LSHandlerRank|SANDBOX_BUILD|DDBinder|PKUser|PKManager|NSURLErrorP'
-                   r'|\w*(Key|Notification|Domain|Identifier|AttributeName|IdentifierName|IsGraphite)$)')
+    miss['missing'].setdefault(lib, []).extend(names)
+    FORCED.update(names)
+CONST = re.compile(
+    r'^_+(k[A-Z]|AC[A-Z]|AKA|AKP|APSEnv|ASC[AL]|CN[A-Z]|CKRe|CalculateKey|FBSScene|FCSafari|LAAuth|LAError'
+    r'|MOSettings|UTType|SWCService|LSHandlerRank|SANDBOX_BUILD|DDBinder|PKUser|PKManager|NSURLErrorP'
+    r'|\w*(Key|Notification|Domain|Identifier|AttributeName|IdentifierName|IsGraphite)$)'
+)
 # Safari tests optional classes and functions before use, but reads optional constants unchecked.
 for lib, names in miss['optional'].items():
     names = [s for s in names if CONST.match(s) or s.endswith('Notification')]
-    if names: miss['missing'].setdefault(lib, []).extend(names)
+    if names:
+        miss['missing'].setdefault(lib, []).extend(names)
 SPECIAL = {
     # WebKit is open source: WTF keeps its frozen config here and mprotects the page.
     '_os_script_config_storage': 'char os_script_config_storage[65536] __attribute__((aligned(16384)));',
@@ -82,13 +98,18 @@ static inline long swiftSize(long type) { return ((long **)type)[-1][8]; }
 '''
 
 # For the library inside libSystem: every process loads it before anything else, so no Objective-C and no dependencies.
-PLAIN = '''
+PLAIN = (
+    '''
 extern int dprintf(int, const char *, ...);
-''' + PRELUDE[PRELUDE.index('static void gap'):PRELUDE.index('// Zero every register')] + '''
+'''
+    + PRELUDE[PRELUDE.index('static void gap') : PRELUDE.index('// Zero every register')]
+    + '''
 #define PROVIDE(result, name, symbol, args) result name args __asm__(symbol); result name args
 '''
+)
 
-VIEWS = {'NSScrollPocket'}    # views whose names do not say so; WebKit puts this one into its web view in full screen
+VIEWS = {'NSScrollPocket'}  # views whose names do not say so; WebKit puts this one into its web view in full screen
+
 
 def source(symbols, plain=False):
     out, classes = [PLAIN] if plain else [PRELUDE, 'NSString *const gap_marker = @"safari-on-windows stub";'], set()
@@ -97,42 +118,72 @@ def source(symbols, plain=False):
         if m:
             if m[1] not in classes:
                 classes.add(m[1])
-                sup = 'NSViewController' if m[1].endswith('ViewController') else 'NSView' if m[1].endswith('View') or m[1] in VIEWS else 'NSObject'
+                sup = (
+                    'NSViewController'
+                    if m[1].endswith('ViewController')
+                    else 'NSView'
+                    if m[1].endswith('View') or m[1] in VIEWS
+                    else 'NSObject'
+                )
                 out.append(f'CLS({i}, "{m[1]}", {sup})')
-        elif s in SPECIAL: out.append(SPECIAL[s])
-        elif s.startswith('_OBJC_IVAR'): out.append(f'long v{i} __asm__("{s}") = 8;')
-        elif s.startswith('_$s') and s.endswith('N') and not re.search(r'[MW]N$', s): out.append(f'TYPE({i}, "{s}")')
-        elif s.startswith('_$s') and s.endswith('Ma'): out.append(f'ACCESSOR({i}, "{s}")')
-        elif s.startswith('_$s') and s.endswith('Tu'): out.append(f'ASYNC({i}, "{s}")')
+        elif s in SPECIAL:
+            out.append(SPECIAL[s])
+        elif s.startswith('_OBJC_IVAR'):
+            out.append(f'long v{i} __asm__("{s}") = 8;')
+        elif s.startswith('_$s') and s.endswith('N') and not re.search(r'[MW]N$', s):
+            out.append(f'TYPE({i}, "{s}")')
+        elif s.startswith('_$s') and s.endswith('Ma'):
+            out.append(f'ACCESSOR({i}, "{s}")')
+        elif s.startswith('_$s') and s.endswith('Tu'):
+            out.append(f'ASYNC({i}, "{s}")')
         elif s.startswith('_OBJC_EHTYPE') or (s.startswith('_$s') and re.search(r'(M[npcQV]|W[PC]|T[qblnu]|N)$', s)):
             out.append(f'long d{i}[64] __asm__("{s}") = {{0}};')
-        elif not s.startswith('_$s') and s not in FUNCTIONS and (CONST.match(s) or s in FORCED or s == '_ASAttributeContentVersion'):
+        elif (
+            not s.startswith('_$s')
+            and s not in FUNCTIONS
+            and (CONST.match(s) or s in FORCED or s == '_ASAttributeContentVersion')
+        ):
             out.append(f'NSString *const k{i} __asm__("{s}") = @"{s.lstrip("_")}";')
-        else: out.append(f'FN({i}, "{s}")')
+        else:
+            out.append(f'FN({i}, "{s}")')
     return '\n'.join(out) + '\n'
 
+
 F = root + '/System/Library/Frameworks/'
-LINK = [root + '/usr/lib/libSystem.B.dylib', root + '/usr/lib/libobjc.A.dylib',
-        F + 'CoreFoundation.framework/Versions/A/CoreFoundation', F + 'Foundation.framework/Versions/C/Foundation']
+LINK = [
+    root + '/usr/lib/libSystem.B.dylib',
+    root + '/usr/lib/libobjc.A.dylib',
+    F + 'CoreFoundation.framework/Versions/A/CoreFoundation',
+    F + 'Foundation.framework/Versions/C/Foundation',
+]
 
 LOW = 'wrap-libSystem.B.dylib'  # plain C, no dependencies
 
+
 def run(*cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode: raise RuntimeError(r.stderr[:400])
+    if r.returncode:
+        raise RuntimeError(r.stderr[:400])
+
 
 def mark_moved(path):
     """Change the last character of the library's own ID to '~' in place and return the new ID."""
-    b = bytearray(open(path, 'rb').read()); o = 32
+    b = bytearray(open(path, 'rb').read())
+    o = 32
     for _ in range(struct.unpack_from('<I', b, 16)[0]):
         cmd, size = struct.unpack_from('<II', b, o)
-        if cmd == 0xd:
-            at = o + struct.unpack_from('<I', b, o + 8)[0]; end = b.index(0, at)
-            b[end - 1] = ord('~'); open(path, 'wb').write(b); return b[at:end].decode()
+        if cmd == 0xD:
+            at = o + struct.unpack_from('<I', b, o + 8)[0]
+            end = b.index(0, at)
+            b[end - 1] = ord('~')
+            open(path, 'wb').write(b)
+            return b[at:end].decode()
         o += size
     raise RuntimeError('no LC_ID_DYLIB')
 
+
 STUBS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'stubs')
+
 
 def compile_stub(name, install, symbols, dest, original=None, link=()):
     """Build a stub dylib. With `original`, wrap that library: re-export all of it and add the missing symbols."""
@@ -142,7 +193,11 @@ def compile_stub(name, install, symbols, dest, original=None, link=()):
         own = open(own).read() if os.path.exists(own) else ''
         symbols = set(symbols) - set(re.findall(r'PROVIDE(?:_C)?\([^"]*"([^"]+)"', own))
         for c in re.findall(r'^@implementation (\w+)', own, re.M):
-            symbols = {s for s in symbols if s not in ('_OBJC_CLASS_$_' + c, '_OBJC_METACLASS_$_' + c) and not s.startswith(f'_OBJC_IVAR_$_{c}.')}
+            symbols = {
+                s
+                for s in symbols
+                if s not in ('_OBJC_CLASS_$_' + c, '_OBJC_METACLASS_$_' + c) and not s.startswith(f'_OBJC_IVAR_$_{c}.')
+            }
         open(src, 'w').write(source(symbols, name == LOW) + own)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if original:
@@ -153,43 +208,94 @@ def compile_stub(name, install, symbols, dest, original=None, link=()):
             shutil.copyfile(tmp, moved)
             extra = ['-Wl,-reexport_library,' + moved]
         libs = [l for l in LINK if os.path.realpath(l) != original and name != LOW]
-        if ', NSView' in open(src).read(): libs.append(F + 'AppKit.framework/Versions/C/AppKit')
-        if os.path.lexists(dest): os.remove(dest)
-        run('clang', '-target', 'x86_64-apple-macos13', '-w', '-O1', '-fno-builtin', '-nostdlib', '-dynamiclib', '-fuse-ld=lld',
-            '-Wl,-platform_version,macos,13.0,13.0', '-Wl,-syslibroot,' + root, '-Wl,-no_fixup_chains',
-            '-Wl,-undefined,dynamic_lookup', '-install_name', install, src, *extra, *libs, '-o', dest)
+        if ', NSView' in open(src).read():
+            libs.append(F + 'AppKit.framework/Versions/C/AppKit')
+        if os.path.lexists(dest):
+            os.remove(dest)
+        run(
+            'clang',
+            '-target',
+            'x86_64-apple-macos13',
+            '-w',
+            '-O1',
+            '-fno-builtin',
+            '-nostdlib',
+            '-dynamiclib',
+            '-fuse-ld=lld',
+            '-Wl,-platform_version,macos,13.0,13.0',
+            '-Wl,-syslibroot,' + root,
+            '-Wl,-no_fixup_chains',
+            '-Wl,-undefined,dynamic_lookup',
+            '-install_name',
+            install,
+            src,
+            *extra,
+            *libs,
+            '-o',
+            dest,
+        )
         return name, len(symbols), None
-    except RuntimeError as e: return name, len(symbols), str(e)
+    except RuntimeError as e:
+        return name, len(symbols), str(e)
+
 
 os.makedirs(build, exist_ok=True)
 jobs = []
 for lib, symbols in miss['missing'].items():
-    if lib[0] != '/': print('not provided by Safari\'s own copy:', len(symbols), symbols[:5]); continue
+    if lib[0] != '/':
+        print('not provided by Safari\'s own copy:', len(symbols), symbols[:5])
+        continue
     # libSystem must stay the real one: dyld treats it specially. Extend a small library that it re-exports instead.
     install = '/usr/lib/system/libsystem_featureflags.dylib' if lib == '/usr/lib/libSystem.B.dylib' else lib
     original = os.path.realpath(root + install)
-    jobs.append(('wrap-' + os.path.basename(lib), install, set(symbols), prefix + original[len(os.path.realpath(root)):], original))
+    jobs.append(
+        (
+            'wrap-' + os.path.basename(lib),
+            install,
+            set(symbols),
+            prefix + original[len(os.path.realpath(root)) :],
+            original,
+        )
+    )
 for _, _, lib in miss['absent']:
     # Safari tests optional classes and functions before use, but reads optional constants unchecked.
-    # WebKit's test for svm_load_model is the wrong way round: without the function it calls it, with it it does without.
-    symbols = set(need[lib][0]) | {s for s in need[lib][1] if CONST.match(s) or s.endswith('Notification') or s.startswith('_svm_')}
-    if symbols or need[lib][2]: jobs.append((os.path.basename(lib), lib, symbols, prefix + lib))
-# Frameworks Safari opens at runtime. dlsym on one also searches what it re-exports, so all share one library of symbols.
-soft = json.load(open(softfw)); SOFT = '/usr/local/lib/libsafari_soft.dylib'
+    # WebKit's test for svm_load_model is the wrong way round: without the function it calls it, with it it does
+    # without.
+    symbols = set(need[lib][0]) | {
+        s for s in need[lib][1] if CONST.match(s) or s.endswith('Notification') or s.startswith('_svm_')
+    }
+    if symbols or need[lib][2]:
+        jobs.append((os.path.basename(lib), lib, symbols, prefix + lib))
+# Frameworks Safari opens at runtime. dlsym on one also searches what it re-exports, so all share one library of
+# symbols.
+soft = json.load(open(softfw))
+SOFT = '/usr/local/lib/libsafari_soft.dylib'
 FUNCTIONS.update('_' + s for s in soft['functions'])
-compile_stub('soft', SOFT, {'_OBJC_CLASS_$_' + c for c in soft['classes']} | {'_' + s for s in soft['symbols']}, prefix + SOFT)
+compile_stub(
+    'soft', SOFT, {'_OBJC_CLASS_$_' + c for c in soft['classes']} | {'_' + s for s in soft['symbols']}, prefix + SOFT
+)
 planned = {j[1] for j in jobs}
 for path in soft['libraries']:
-    m = re.match(r'(/System/Library/(?:Private)?Frameworks/([^/]+)\.framework)/(?:\2|Versions/A/\2|Contents/MacOS/\2)$', path)
-    if not m: continue
+    m = re.match(
+        r'(/System/Library/(?:Private)?Frameworks/([^/]+)\.framework)/(?:\2|Versions/A/\2|Contents/MacOS/\2)$', path
+    )
+    if not m:
+        continue
     install = f'{m[1]}/Versions/A/{m[2]}'
     if not os.path.isdir(root + m[1]) and install not in planned:
-        planned.add(install); jobs.append(('soft-' + m[2], install, set(), prefix + install, None, ['-Wl,-reexport_library,' + prefix + SOFT]))
+        planned.add(install)
+        jobs.append(
+            ('soft-' + m[2], install, set(), prefix + install, None, ['-Wl,-reexport_library,' + prefix + SOFT])
+        )
     if not os.path.isdir(root + m[1]):
-        link = prefix + m[1] + '/' + m[2]; os.makedirs(prefix + m[1], exist_ok=True)
-        if not os.path.lexists(link): os.symlink('Versions/A/' + m[2], link)
-with ThreadPoolExecutor(8) as ex: res = list(ex.map(lambda j: compile_stub(*j), jobs))
+        link = prefix + m[1] + '/' + m[2]
+        os.makedirs(prefix + m[1], exist_ok=True)
+        if not os.path.lexists(link):
+            os.symlink('Versions/A/' + m[2], link)
+with ThreadPoolExecutor(8) as ex:
+    res = list(ex.map(lambda j: compile_stub(*j), jobs))
 bad = [r for r in res if r[2]]
-for r in bad[:4]: print('FAILED', r[0], r[2])
+for r in bad[:4]:
+    print('FAILED', r[0], r[2])
 print(f'{len(res) - len(bad)}/{len(res)} libraries built, {sum(r[1] for r in res if not r[2])} stubbed symbols')
 sys.exit(bool(bad))

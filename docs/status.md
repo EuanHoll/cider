@@ -1,6 +1,6 @@
 # Status
 
-Tested 2026-12-24 on Windows 11 with the native version (`Safari.exe`, no WSL): Safari Technology Preview 259 (macOS 26 build), Darling nightly
+Tested 2026-12-24 on Windows 11 with `Safari.exe`: Safari Technology Preview 259 (macOS 26 build), Darling nightly
 20261221-a187a99405. How it is built and its own gaps: [native/README.md](../native/README.md). Video and sound: [media.md](media.md).
 
 ## Works
@@ -40,11 +40,11 @@ Tested 2026-12-24 on Windows 11 with the native version (`Safari.exe`, no WSL): 
 - The processes for pages and for the network are shut in: they open none of your files and start no programs. The one for graphics is not yet, unless you ask for it, and nobody else has examined this young work. See [sandbox.md](sandbox.md). In WSL nothing is shut in.
 - Films with copy protection: Microsoft's PlayReady test film plays. Netflix plays: as Safari it is refused (it asks for Apple's FairPlay only), and Cider then shows that site Edge on Windows and begins the page again by itself. Prime Video, Disney+ and others were not tried. See [media.md](media.md).
 - Calls between browsers were never tried with a real camera, microphone or screen, only with stand-ins, and no service (Meet, Teams, Discord) was tried. Limits: [calls.md](calls.md).
-- Settings: "Hide IP address from trackers" isn't kept (it needs a service of Apple's).
+- "Hide IP address from trackers" is not Apple's: a Mac sends such requests through Apple's relay, Cider does not send them at all. So a few adverts, embedded posts or payment buttons can be missing while it is on; "Reload and Show IP Address" in the View menu lets one page load them. A tracker behind the site's own address is not seen. It is off until you turn it on.
 - iCloud, passkeys in text fields, sharing with other devices and Apple Pay are stubs. Safari cannot be made Windows' default browser yet.
-- Pulling the window's edge: the edge follows the mouse, the page trails it (bbc.com: 35-58 px behind, measured before the last changes), and the Start Page draws only 6 to 10 sizes a second.
-- YouTube stands still once for about half a second shortly after the start.
-- Closing 39 of 40 tabs quickly takes 4 to 6 s, and the settings window opens in 0.4 s. The first opening of a panel after the start can take up to 0.75 s, later ones under 0.2.
+- Pulling the window's edge quickly (700 px/s): with a page like bbc.com edge and page move together, 35 to 38 times a second and 24 to 28 px behind the mouse. The Start Page needs about 45 ms for each size: there the edge follows the mouse and the contents trail it by 24 to 60 px, 14 to 21 sizes a second. On a busy PC more pages behave like the Start Page.
+- YouTube: in about one start of ten the picture stands still for up to 1.5 s, a second after the start, while the sound goes on. The others have no pause any more. See [media.md](media.md).
+- Closing 39 of 40 tabs quickly takes 2 s on a quiet PC and 4 to 6 s on a busy one, during which Safari stands still; the settings window opens in 0.2 to 0.4 s, and the find bar takes 0.3 s. The first opening of a panel after the start takes up to 0.3 s, on a busy PC 0.75.
 - Twitch: right after the start its front page ends in grey boxes until the next rows have come; the wheel can do nothing there for up to a second. In a run of 4 minutes 146 of 14421 pictures were dropped; why is not known.
 - figma.com keeps two to three processor cores busy while one scrolls, and up to one and a half when nothing moves in view: its own animations go on out of sight. Moving the sheet of a Figma file gives 40 to 46 pictures a second.
 - A blurred picture (`filter: blur`) that lies over the border of two of a page's tiles has a light line there: each tile is blurred for itself.

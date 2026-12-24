@@ -1,0 +1,6 @@
+# Generated files (tools/gen_rpc.py, tools/moresymbols.py)
+native/src/rpc_gen.h
+compat/moresymbols.inc
+# What the builds fetch or make
+native/build
+native/root

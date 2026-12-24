@@ -1,7 +1,7 @@
 # The processes for the web in a box
 
 On a Mac the processes that handle what comes from the web run in a sandbox. Darling's `sandbox_init` does nothing, so in Cider they had all the rights of
-the Windows account. This page says who is shut in now, how, and what is still open. It is about the native version (`native/`); in WSL nothing is shut in.
+the Windows account. This page says who is shut in now, how, and what is still open.
 
 | Process | Runs | Now |
 |---|---|---|
@@ -38,7 +38,7 @@ instruction of a Mac program runs. The server then lowers the integrity level an
 
 **What it needs, it asks the server for.** `ciderserver.exe` knows who asks by the pipe and the shared memory, which program that is by how it was started, and looks at copies of the request:
 
-- **Files** (`sandbox.cpp`): it may read the system's own files, which are the same in every copy of Safari, and what Safari or the network's process gave it a token for (WebKit's sandbox extensions, 128 bits of
+- **Files** (`sandbox_files.cpp`): it may read the system's own files, which are the same in every copy of Safari, and what Safari or the network's process gave it a token for (WebKit's sandbox extensions, 128 bits of
   chance made by the server). The server opens the file first, asks Windows for the real name of what is open, and decides by that: links, `..`, short names, streams and capitals change nothing. It follows no Windows link and opens nothing on another computer.
   No process may make links, except the network's between files within its own cache.
 - **Mach messages**: `launchd` answers it two calls, its own check-in and the look-up of five services (notifications, logs, fonts). Everything else that goes to `launchd` is thrown away. The check is where XNU's code
@@ -99,7 +99,7 @@ With pages and network shut in, calls between browsers work (`tests/webrtc.py`):
 Measured on 24 December 2026 in turns, with nobody shut in and with the default (pages and network). Other programs were at work on the computer too, so only the big differences mean something:
 
 - **Start**: no slower. The window shows after 1.7 to 1.8 s with nobody shut in and after 1.6 to 1.8 s with the default (two starts each, computer 40 % busy).
-- **Going to another site** (a small page on this computer, a new process each time): 0.21 s until it shows with nobody shut in, 0.28 s with the default, on a computer that other programs kept half busy (ten times each, in turns; on a quiet one about 0.16 and 0.20 s). Before a request goes out, the network's process looks through the folders of all sites that ever stored something, and each look is a question to the server: once 48 for each such site, now 14. Folders' lists answer the rest (`from_list()` in `files.cpp`), for half a second at most and only until the process changes something; nothing is allowed by that which the server would refuse. So the more sites have stored something the longer it takes (43 sites here), and on a busy computer it can be 0.3 s more than with nobody shut in.
+- **Going to another site** (a small page on this computer, a new process each time): 0.21 s until it shows with nobody shut in, 0.28 s with the default, on a computer that other programs kept half busy (ten times each, in turns; on a quiet one about 0.16 and 0.20 s). Before a request goes out, the network's process looks through the folders of all sites that ever stored something, and each look is a question to the server: once 48 for each such site, now 14. Folders' lists answer the rest (`from_list()` in `files_windows.cpp`), for half a second at most and only until the process changes something; nothing is allowed by that which the server would refuse. So the more sites have stored something the longer it takes (43 sites here), and on a busy computer it can be 0.3 s more than with nobody shut in.
 - **Pages from the internet**: no difference that stands out of the noise (example.com and bbc.com/news, four rounds in turns).
 - **Films**: 24 new pictures a second with two and with three processes shut in.
 - **Processor at the start**: 15 to 16 s in all processes together, 6 s after the window shows, with nobody shut in; 19 to 20 s with the default.

@@ -1,11 +1,55 @@
-<!doctype html><meta charset=utf-8><title>Sound</title><style>body{font:13px sans-serif;margin:8px;min-height:90vh}</style>
-<p>Click anywhere: four seconds each of an MP3, a film (MP4), a film (WebM) and Web Audio. The first three hum at 440 Hz, the last at 880.
-<div id=here></div><pre id=log></pre><script src=report.js></script><script>
-const wait = s => new Promise(d => setTimeout(d, s * 1000)); say('READY')
-onclick = async () => {
-  onclick = null; const c = new AudioContext  // at once: a page may only start sound just after a click
-  for (const f of ['tone.mp3', 'h264.mp4', 'vp9.webm']) { const v = document.createElement('video'); v.width = 240; v.src = f; here.append(v); try { await v.play(); say(f, 'playing') } catch (e) { say(f, 'FAILED', e) } await wait(4); say(f, 'at', v.currentTime.toFixed(2)); v.pause(); await wait(1) }
-  try { const o = c.createOscillator(), g = c.createGain(); g.gain.value = .2; o.frequency.value = 880; o.connect(g).connect(c.destination); o.start(); await wait(4); say('Web Audio', c.state, 'at', c.currentTime.toFixed(2)); o.stop(); c.close() } catch (e) { say('Web Audio FAILED', e) }
-  await wait(1); say('DONE')
-}
+<!doctype html><meta charset="utf-8" /><title>Sound</title
+><style>
+    body {
+        font: 13px sans-serif;
+        margin: 8px;
+        min-height: 90vh;
+    }
+</style>
+<p>
+    Click anywhere: four seconds each of an MP3, a film (MP4), a film (WebM) and Web Audio. The first three hum at 440
+    Hz, the last at 880.
+</p>
+<div id="here"></div>
+<pre id="log"></pre>
+<script src="report.js"></script>
+<script>
+    const wait = (s) => new Promise((d) => setTimeout(d, s * 1000));
+    say("READY");
+    onclick = async () => {
+        onclick = null;
+        const c = new AudioContext(); // at once: a page may only start sound just after a click
+        for (const f of ["tone.mp3", "h264.mp4", "vp9.webm"]) {
+            const v = document.createElement("video");
+            v.width = 240;
+            v.src = f;
+            here.append(v);
+            try {
+                await v.play();
+                say(f, "playing");
+            } catch (e) {
+                say(f, "FAILED", e);
+            }
+            await wait(4);
+            say(f, "at", v.currentTime.toFixed(2));
+            v.pause();
+            await wait(1);
+        }
+        try {
+            const o = c.createOscillator(),
+                g = c.createGain();
+            g.gain.value = 0.2;
+            o.frequency.value = 880;
+            o.connect(g).connect(c.destination);
+            o.start();
+            await wait(4);
+            say("Web Audio", c.state, "at", c.currentTime.toFixed(2));
+            o.stop();
+            c.close();
+        } catch (e) {
+            say("Web Audio FAILED", e);
+        }
+        await wait(1);
+        say("DONE");
+    };
 </script>

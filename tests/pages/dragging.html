@@ -1,8 +1,70 @@
-<!doctype html><meta charset=utf-8><title>Dragging</title><style>body{margin:0;font:14px Helvetica}*{box-sizing:border-box}div,a,img,input{position:absolute}#a{left:20px;top:10px;width:120px;height:60px;background:#7bf}#b{left:400px;top:10px;width:200px;height:100px;border:2px solid #888}
-#s{left:20px;top:200px;width:300px}pre{position:absolute;left:20px;top:240px;font:12px Menlo}</style>
-<div id=a draggable=true>drag me</div><div id=b>drop here</div><a href="https://example.com/" style="left:20px;top:90px">a link to pull</a>
-<img style="left:20px;top:120px" src=red.png>
-<input id=s type=range value=0><pre id=o></pre>
-<script>let l=[],last;function say(s){if(s==last)return;last=s;l.push(s);o.textContent=l.slice(-26).join('\n')}let over=0;
-a.ondragstart=e=>e.dataTransfer.setData('text/plain','box');for(const k of['dragstart','dragend','drop','mousedown','mouseup','click'])addEventListener(k,e=>say(k+' '+(e.target.id||e.target.tagName)));
-b.ondragover=e=>{e.preventDefault();say('over '+e.dataTransfer.effectAllowed+' '+e.dataTransfer.dropEffect+' '+[...e.dataTransfer.types])};b.ondrop=e=>{e.preventDefault();say('dropped: '+e.dataTransfer.getData('text/plain')+' '+e.dataTransfer.getData('text/uri-list'))};s.oninput=()=>say('slider '+s.value)</script>
+<!doctype html><meta charset="utf-8" /><title>Dragging</title
+><style>
+    body {
+        margin: 0;
+        font: 14px Helvetica;
+    }
+    * {
+        box-sizing: border-box;
+    }
+    div,
+    a,
+    img,
+    input {
+        position: absolute;
+    }
+    #a {
+        left: 20px;
+        top: 10px;
+        width: 120px;
+        height: 60px;
+        background: #7bf;
+    }
+    #b {
+        left: 400px;
+        top: 10px;
+        width: 200px;
+        height: 100px;
+        border: 2px solid #888;
+    }
+    #s {
+        left: 20px;
+        top: 200px;
+        width: 300px;
+    }
+    pre {
+        position: absolute;
+        left: 20px;
+        top: 240px;
+        font: 12px Menlo;
+    }
+</style>
+<div id="a" draggable="true">drag me</div>
+<div id="b">drop here</div>
+<a href="https://example.com/" style="left: 20px; top: 90px">a link to pull</a>
+<img style="left: 20px; top: 120px" src="red.png" />
+<input id="s" type="range" value="0" />
+<pre id="o"></pre>
+<script>
+    let l = [],
+        last;
+    function say(s) {
+        if (s == last) return;
+        last = s;
+        l.push(s);
+        o.textContent = l.slice(-26).join("\n");
+    }
+    let over = 0;
+    a.ondragstart = (e) => e.dataTransfer.setData("text/plain", "box");
+    for (const k of ["dragstart", "dragend", "drop", "mousedown", "mouseup", "click"])
+        addEventListener(k, (e) => say(k + " " + (e.target.id || e.target.tagName)));
+    b.ondragover = (e) => {
+        e.preventDefault();
+        say("over " + e.dataTransfer.effectAllowed + " " + e.dataTransfer.dropEffect + " " + [...e.dataTransfer.types]);
+    };
+    b.ondrop = (e) => {
+        e.preventDefault();
+        say("dropped: " + e.dataTransfer.getData("text/plain") + " " + e.dataTransfer.getData("text/uri-list"));
+    };
+    s.oninput = () => say("slider " + s.value);
+</script>

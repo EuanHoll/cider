@@ -1,5 +1,5 @@
-.CODE
 ; Called by clang's code (the XNU kernel library) before taking rax bytes of stack: touches each page. Keeps all registers.
+.CODE
 ___chkstk_ms PROC
     push rcx
     push rax

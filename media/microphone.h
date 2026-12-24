@@ -5,4 +5,5 @@
 #include <CoreAudio/CoreAudio.h>
 BOOL SOWIsMicrophone(AudioUnit);
 AudioComponent SOWMicrophoneComponent(const AudioComponentDescription *);
-OSStatus SOWMicrophoneSet(AudioUnit, AudioUnitPropertyID, AudioUnitScope, AudioUnitElement, const void *, UInt32), SOWMicrophoneStart(AudioUnit);
+OSStatus SOWMicrophoneSet(AudioUnit, AudioUnitPropertyID, AudioUnitScope, AudioUnitElement, const void *, UInt32),
+    SOWMicrophoneStart(AudioUnit);

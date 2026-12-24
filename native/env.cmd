@@ -1,7 +1,8 @@
 @echo off
 rem Where Visual Studio's compiler and Windows' SDK are. Visual Studio's own vcvars64.bat does more and starts PowerShell twice, and where that hangs no build ever begins.
 if defined VSCMD_VER exit /b 0
-for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
+for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VS=%%i
+if not defined VS echo Visual Studio 2022 or its Build Tools with "Desktop development with C++" is needed & exit /b 1
 set /p VCT=<"%VS%\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt"
 set "VCT=%VS%\VC\Tools\MSVC\%VCT: =%"
 set "KIT=%ProgramFiles(x86)%\Windows Kits\10"

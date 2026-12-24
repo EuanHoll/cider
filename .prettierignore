@@ -1,0 +1,7 @@
+# npx prettier --write . : for the site, the scripts that go into pages, and the tests' pages
+*.md
+*.json
+*.yml
+site/index.html
+native/build
+native/root

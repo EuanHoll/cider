@@ -27,8 +27,8 @@ if one is the same or has the same name. Safari itself comes from the user's own
 | Time zones (tzdata) | inside | public domain |
 | zlib 1.3.1, liblzma 5.8.1, bzip2 1.0.8, lzfse 1.0 | in Cider Setup.exe | zlib; 0BSD; BSD-like; BSD (lzfse is a separate open-source release of Apple's, not part of the Safari download) |
 
-May ciderserver.exe be given to others?
----------------------------------------
+An open question: ciderserver.exe
+---------------------------------
 
 **Not with certainty: by the usual reading of the GPL, no, unless Darling's authors allow it.** This is not legal advice.
 
@@ -50,7 +50,10 @@ What can be done:
 2. **Write the glue again** for Cider under a licence that fits (for example MIT or BSD), so that ciderserver.exe holds only that and APSL code.
    It is the smaller half of the server. The libraries in the archive keep the question.
 3. **Do not give out the built program**, only its source, and let users build it. That needs a compiler, so it is no way for a plain PC.
-4. Give it out as Darling does and accept the risk that an author objects. That is a decision for the owner of this project.
+4. Give it out as Darling does and accept the risk that an author objects.
+
+**The fourth was chosen for the one release of Cider.** Whoever holds rights in this code and objects: please get in touch through euanh.com. Before you
+give out a build of your own, decide for yourself.
 
 Whatever is given out, the GPL (section 6) and the APSL (section 2.2) also ask for the source of exactly these versions: this repository with its build
 scripts, darlingserver 3a74662d59e4, bootstrap_cmds 1e4960bc6d77 and the Darling repositories in the list.

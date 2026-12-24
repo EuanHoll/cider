@@ -1,15 +1,136 @@
-<!doctype html><meta charset=utf-8><title>Painting</title>
+<!doctype html><meta charset="utf-8" /><title>Painting</title>
 <!-- Many kinds of drawing on one still page: the picture must be the same before and after a change to the painting. -->
-<style>body{margin:12px;background:#dde3ea;font:13px/1.35 Helvetica;width:1340px}div.r{display:flex;gap:26px;margin:14px 6px}.b{width:150px;height:84px;background:#fff;flex:none;position:relative;overflow:visible}.c{overflow:hidden;border-radius:14px}img,canvas{display:block}</style>
-<div class=r><div class=b style="box-shadow:0 3px 10px rgba(0,0,0,.75)">thin ring</div><div class=b style="border-radius:20px;box-shadow:0 0 24px 6px #05c">round ring</div><div class=b style="box-shadow:12px 9px 0 #c30">hard</div><div class=b style="background:rgba(255,255,255,.4);box-shadow:0 6px 18px #000">see-through</div><div class=b style="box-shadow:inset 0 0 16px #0a0,0 0 5px #000">inset</div><div class=b style="border-radius:50%;box-shadow:-9px -7px 14px #808">oval</div><div class=b style="background:none;filter:drop-shadow(4px 5px 3px #000);text-shadow:1px 2px 3px #06f;font-size:26px">letters</div></div>
-<div class=r><div class=b style="width:1290px;height:120px;border-radius:6px;box-shadow:0 8px 30px 4px rgba(0,0,0,.6)">large box, so the ring is cut in four</div></div>
-<div class=r id=pics></div><div class=r id=clips></div><div class=r id=blends></div><div class=r id=words></div>
+<style>
+    body {
+        margin: 12px;
+        background: #dde3ea;
+        font: 13px/1.35 Helvetica;
+        width: 1340px;
+    }
+    div.r {
+        display: flex;
+        gap: 26px;
+        margin: 14px 6px;
+    }
+    .b {
+        width: 150px;
+        height: 84px;
+        background: #fff;
+        flex: none;
+        position: relative;
+        overflow: visible;
+    }
+    .c {
+        overflow: hidden;
+        border-radius: 14px;
+    }
+    img,
+    canvas {
+        display: block;
+    }
+</style>
+<div class="r">
+    <div class="b" style="box-shadow: 0 3px 10px rgba(0, 0, 0, 0.75)">thin ring</div>
+    <div class="b" style="border-radius: 20px; box-shadow: 0 0 24px 6px #05c">round ring</div>
+    <div class="b" style="box-shadow: 12px 9px 0 #c30">hard</div>
+    <div class="b" style="background: rgba(255, 255, 255, 0.4); box-shadow: 0 6px 18px #000">see-through</div>
+    <div
+        class="b"
+        style="
+            box-shadow:
+                inset 0 0 16px #0a0,
+                0 0 5px #000;
+        "
+    >
+        inset
+    </div>
+    <div class="b" style="border-radius: 50%; box-shadow: -9px -7px 14px #808">oval</div>
+    <div
+        class="b"
+        style="background: none; filter: drop-shadow(4px 5px 3px #000); text-shadow: 1px 2px 3px #06f; font-size: 26px"
+    >
+        letters
+    </div>
+</div>
+<div class="r">
+    <div
+        class="b"
+        style="width: 1290px; height: 120px; border-radius: 6px; box-shadow: 0 8px 30px 4px rgba(0, 0, 0, 0.6)"
+    >
+        large box, so the ring is cut in four
+    </div>
+</div>
+<div class="r" id="pics"></div>
+<div class="r" id="clips"></div>
+<div class="r" id="blends"></div>
+<div class="r" id="words"></div>
 <script>
-const $ = (p, css, html = '') => { const d = document.createElement('div'); d.className = 'b'; d.style.cssText = css; d.innerHTML = html; document.getElementById(p).append(d); return d }
-const pic = (w, h, clear) => { const c = document.createElement('canvas'), x = c.getContext('2d'); c.width = w; c.height = h; const g = x.createLinearGradient(0, 0, w, h); g.addColorStop(0, '#e33'); g.addColorStop(.5, clear ? 'rgba(20,200,90,.2)' : '#2c6'); g.addColorStop(1, '#14e'); x.fillStyle = g; x.fillRect(0, 0, w, h); x.fillStyle = '#fff'; for (let i = 0; i < w; i += 13) x.fillRect(i, (i * 7) % h, 5, 5); return c.toDataURL() }
-const big = pic(620, 350), see = pic(620, 350, 1), small = pic(37, 23)
-for (const [s, css] of [[big, 'width:150px;height:84px'], [big, 'width:133.4px;height:77.7px;margin:3.3px'], [see, 'width:150px;height:84px'], [small, 'width:150px;height:84px'], [small, 'width:150px;height:84px;image-rendering:pixelated'], [big, 'width:150px;height:84px;opacity:.55'], [see, 'width:150px;height:84px;transform:rotate(7deg)']]) $('pics', '', `<img src="${s}" style="${css}">`)
-for (const css of ['', 'opacity:.6', 'border-radius:50%', 'border-radius:7.5px 30px 0 12px', 'clip-path:polygon(0 0,100% 20%,80% 100%,10% 90%)', '-webkit-mask-image:linear-gradient(#000,transparent)', 'margin-left:.4px']) { const d = $('clips', css, `<img src="${see}" style="width:170px;height:96px;margin:-5px"><i style="position:absolute;left:20.5px;top:30px;width:90px;height:22.3px;background:rgba(0,0,0,.5)"></i><b style="position:absolute;left:30px;top:8px;color:#fff">Clipped</b>`); d.classList.add('c') }
-for (const m of ['multiply', 'screen', 'overlay', 'darken', 'color-dodge', 'difference', 'luminosity']) $('blends', 'background:linear-gradient(90deg,#fc6,#46a);isolation:isolate', `<img src="${see}" style="width:120px;height:60px;mix-blend-mode:${m}">${m}`)
-for (const css of ['font:700 21px Georgia', 'font:italic 17px Times', 'color:rgba(200,0,0,.5);font-size:19px', 'background:#181818;color:#fff', 'opacity:.5', 'background:linear-gradient(#e33,#33e);-webkit-background-clip:text;color:transparent;font:800 30px Helvetica', '-webkit-text-stroke:1px #03c;color:#fff;font-size:28px']) $('words', css, 'Quick äöü fox 0123')
+    const $ = (p, css, html = "") => {
+        const d = document.createElement("div");
+        d.className = "b";
+        d.style.cssText = css;
+        d.innerHTML = html;
+        document.getElementById(p).append(d);
+        return d;
+    };
+    const pic = (w, h, clear) => {
+        const c = document.createElement("canvas"),
+            x = c.getContext("2d");
+        c.width = w;
+        c.height = h;
+        const g = x.createLinearGradient(0, 0, w, h);
+        g.addColorStop(0, "#e33");
+        g.addColorStop(0.5, clear ? "rgba(20,200,90,.2)" : "#2c6");
+        g.addColorStop(1, "#14e");
+        x.fillStyle = g;
+        x.fillRect(0, 0, w, h);
+        x.fillStyle = "#fff";
+        for (let i = 0; i < w; i += 13) x.fillRect(i, (i * 7) % h, 5, 5);
+        return c.toDataURL();
+    };
+    const big = pic(620, 350),
+        see = pic(620, 350, 1),
+        small = pic(37, 23);
+    for (const [s, css] of [
+        [big, "width:150px;height:84px"],
+        [big, "width:133.4px;height:77.7px;margin:3.3px"],
+        [see, "width:150px;height:84px"],
+        [small, "width:150px;height:84px"],
+        [small, "width:150px;height:84px;image-rendering:pixelated"],
+        [big, "width:150px;height:84px;opacity:.55"],
+        [see, "width:150px;height:84px;transform:rotate(7deg)"],
+    ])
+        $("pics", "", `<img src="${s}" style="${css}">`);
+    for (const css of [
+        "",
+        "opacity:.6",
+        "border-radius:50%",
+        "border-radius:7.5px 30px 0 12px",
+        "clip-path:polygon(0 0,100% 20%,80% 100%,10% 90%)",
+        "-webkit-mask-image:linear-gradient(#000,transparent)",
+        "margin-left:.4px",
+    ]) {
+        const d = $(
+            "clips",
+            css,
+            `<img src="${see}" style="width:170px;height:96px;margin:-5px"><i style="position:absolute;left:20.5px;top:30px;width:90px;height:22.3px;background:rgba(0,0,0,.5)"></i><b style="position:absolute;left:30px;top:8px;color:#fff">Clipped</b>`,
+        );
+        d.classList.add("c");
+    }
+    for (const m of ["multiply", "screen", "overlay", "darken", "color-dodge", "difference", "luminosity"])
+        $(
+            "blends",
+            "background:linear-gradient(90deg,#fc6,#46a);isolation:isolate",
+            `<img src="${see}" style="width:120px;height:60px;mix-blend-mode:${m}">${m}`,
+        );
+    for (const css of [
+        "font:700 21px Georgia",
+        "font:italic 17px Times",
+        "color:rgba(200,0,0,.5);font-size:19px",
+        "background:#181818;color:#fff",
+        "opacity:.5",
+        "background:linear-gradient(#e33,#33e);-webkit-background-clip:text;color:transparent;font:800 30px Helvetica",
+        "-webkit-text-stroke:1px #03c;color:#fff;font-size:28px",
+    ])
+        $("words", css, "Quick äöü fox 0123");
 </script>

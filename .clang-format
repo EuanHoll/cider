@@ -1,0 +1,22 @@
+# C, C++ and Objective-C, with clang-format 21: git ls-files "*.c" "*.cpp" "*.h" "*.m" | xargs clang-format -i
+# Includes keep their order: Windows' header files need it.
+BasedOnStyle: LLVM
+ColumnLimit: 120
+IndentWidth: 4
+ContinuationIndentWidth: 4
+AccessModifierOffset: -4
+SortIncludes: Never
+SeparateDefinitionBlocks: Always
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Empty
+AllowShortCaseLabelsOnASingleLine: true
+ReflowComments: Never
+BreakStringLiterals: false
+AlignEscapedNewlines: Left
+ObjCBlockIndentWidth: 4
+ObjCSpaceAfterProperty: true
+IndentPPDirectives: None
+# Macros that write a property's methods, or a table's entry: each is a statement of its own
+StatementMacros: [SOW_OBJECT, SOW_VALUE, SOW_DOUBLE, WEAK, INTEGER, NUMBER, HIDDEN, PLACE, SETTER, SPACING, INTERPOSE, NONE, NONE_DATA, NOTE, NAMED]

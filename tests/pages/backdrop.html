@@ -1,6 +1,38 @@
-<style>body{margin:0;font:14px sans-serif;background:repeating-linear-gradient(45deg,#06c 0 20px,#fc0 20px 40px)}
-div{position:absolute;width:180px;height:120px;top:30px;background:#fff4;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:#000}</style>
-<div style="left:30px;border-radius:30px">round</div><div style="left:240px;border-radius:60px 0 20px 0">four corners</div><div style="left:450px;clip-path:circle(50px)">clip-path</div>
-<div style="left:30px;top:200px;-webkit-mask:linear-gradient(#000,transparent)">fades out</div><div style="left:240px;top:200px;-webkit-mask:linear-gradient(#000,transparent);filter:blur(2px)">fades, blurred</div>
-<div style="left:450px;top:200px;overflow:hidden;border-radius:60px 0 20px 0"><p style="will-change:transform;background:#c0f;height:200px;margin:0">four corners, layer inside</div>
-<div style="left:30px;top:370px;opacity:.5;will-change:transform;-webkit-mask:radial-gradient(#000 40px,transparent 41px)">half</div>
+<style>
+    body {
+        margin: 0;
+        font: 14px sans-serif;
+        background: repeating-linear-gradient(45deg, #06c 0 20px, #fc0 20px 40px);
+    }
+    div {
+        position: absolute;
+        width: 180px;
+        height: 120px;
+        top: 30px;
+        background: #fff4;
+        -webkit-backdrop-filter: blur(8px);
+        backdrop-filter: blur(8px);
+        color: #000;
+    }
+</style>
+<div style="left: 30px; border-radius: 30px">round</div>
+<div style="left: 240px; border-radius: 60px 0 20px 0">four corners</div>
+<div style="left: 450px; clip-path: circle(50px)">clip-path</div>
+<div style="left: 30px; top: 200px; -webkit-mask: linear-gradient(#000, transparent)">fades out</div>
+<div style="left: 240px; top: 200px; -webkit-mask: linear-gradient(#000, transparent); filter: blur(2px)">
+    fades, blurred
+</div>
+<div style="left: 450px; top: 200px; overflow: hidden; border-radius: 60px 0 20px 0">
+    <p style="will-change: transform; background: #c0f; height: 200px; margin: 0">four corners, layer inside</p>
+</div>
+<div
+    style="
+        left: 30px;
+        top: 370px;
+        opacity: 0.5;
+        will-change: transform;
+        -webkit-mask: radial-gradient(#000 40px, transparent 41px);
+    "
+>
+    half
+</div>

@@ -1,28 +1,108 @@
-<!doctype html><meta charset=utf-8><title>Controls</title>
-<style>body{font:16px system-ui;margin:20px}.r{position:absolute;left:20px;height:30px}#log{position:absolute;left:20px;top:440px;white-space:pre-wrap}</style>
+<!doctype html><meta charset="utf-8" /><title>Controls</title>
+<style>
+    body {
+        font: 16px system-ui;
+        margin: 20px;
+    }
+    .r {
+        position: absolute;
+        left: 20px;
+        height: 30px;
+    }
+    #log {
+        position: absolute;
+        left: 20px;
+        top: 440px;
+        white-space: pre-wrap;
+    }
+</style>
 <!-- What a page can ask of the browser itself. Each control writes what came back at the bottom. -->
-<div class=r style=top:20px><input type=file id=file multiple></div>
-<div class=r style=top:60px><select id=sel><option>one<option>two<option>three</select></div>
-<div class=r style=top:100px><input type=date id=date> <input type=time id=time></div>
-<div class=r style=top:140px><input type=color id=color value=#3366ff> <input type=range id=range></div>
-<div class=r style=top:180px><button id=alert>alert</button> <button id=confirm>confirm</button> <button id=prompt>prompt</button></div>
-<div class=r style=top:220px><button id=print>print</button></div>
-<div class=r style=top:260px><a href="about:blank#blank" target=_blank>new tab</a> <a href="#" id=popup>window.open</a> <a href="mailto:someone@example.com?subject=Hi">mail</a></div>
-<div class=r style=top:300px><button id=copy>copy</button> <button id=share>share</button> <button id=geo>where am I</button> <button id=note>notify</button></div>
-<div class=r style=top:340px><input id=text value="right click me" list=l><datalist id=l><option>red<option>green</datalist> <input type=password id=pw placeholder=password></div>
-<div class=r style=top:380px id=drop>drop here</div>
-<div id=log></div>
+<div class="r" style="top: 20px"><input type="file" id="file" multiple /></div>
+<div class="r" style="top: 60px">
+    <select id="sel">
+        <option>one</option>
+        <option>two</option>
+        <option>three</option>
+    </select>
+</div>
+<div class="r" style="top: 100px"><input type="date" id="date" /> <input type="time" id="time" /></div>
+<div class="r" style="top: 140px">
+    <input type="color" id="color" value="#3366ff" /> <input type="range" id="range" />
+</div>
+<div class="r" style="top: 180px">
+    <button id="alert">alert</button> <button id="confirm">confirm</button> <button id="prompt">prompt</button>
+</div>
+<div class="r" style="top: 220px"><button id="print">print</button></div>
+<div class="r" style="top: 260px">
+    <a href="about:blank#blank" target="_blank">new tab</a> <a href="#" id="popup">window.open</a>
+    <a href="mailto:someone@example.com?subject=Hi">mail</a>
+</div>
+<div class="r" style="top: 300px">
+    <button id="copy">copy</button> <button id="share">share</button> <button id="geo">where am I</button>
+    <button id="note">notify</button>
+</div>
+<div class="r" style="top: 340px">
+    <input id="text" value="right click me" list="l" /><datalist id="l">
+        <option>red</option>
+        <option>green</option>
+    </datalist>
+    <input type="password" id="pw" placeholder="password" />
+</div>
+<div class="r" style="top: 380px" id="drop">drop here</div>
+<div id="log"></div>
 <script>
-const $ = id => document.getElementById(id), log = s => { $('log').textContent += s + '\n' };
-$('file').onchange = async e => { for (const f of e.target.files) log(`file ${f.name} ${f.size} "${(await f.text()).slice(0, 40)}"`) };
-for (const id of ['sel', 'date', 'time', 'color', 'range', 'text']) $(id).onchange = e => log(`${id}: ${e.target.value}`);
-$('alert').onclick = () => { alert('Hello from the page'); log('alert closed') };
-$('confirm').onclick = () => log('confirm: ' + confirm('Really?'));
-$('prompt').onclick = () => log('prompt: ' + prompt('Your name?', 'Ada'));
-$('print').onclick = () => { print(); log('print returned') };
-$('popup').onclick = e => { e.preventDefault(); const w = open('about:blank', '', 'width=300,height=200'); log('window.open: ' + !!w); w && w.document.write('<title>Small</title>small window') };
-$('copy').onclick = () => navigator.clipboard.writeText('from the page').then(() => log('copied'), e => log('copy: ' + e.name));
-$('share').onclick = () => navigator.share ? navigator.share({title: 't', url: location.href}).then(() => log('shared'), e => log('share: ' + e.name)) : log('no share');
-$('geo').onclick = () => navigator.geolocation.getCurrentPosition(p => log('position'), e => log('position: ' + e.message));
-$('note').onclick = () => window.Notification ? Notification.requestPermission().then(p => { log('notifications: ' + p); if (p == 'granted') { const n = new Notification('Hello', {body: 'from the page'}); n.onshow = () => log('shown'); n.onerror = () => log('not shown'); n.onclick = () => log('clicked') } }) : log('no notifications');
+    const $ = (id) => document.getElementById(id),
+        log = (s) => {
+            $("log").textContent += s + "\n";
+        };
+    $("file").onchange = async (e) => {
+        for (const f of e.target.files) log(`file ${f.name} ${f.size} "${(await f.text()).slice(0, 40)}"`);
+    };
+    for (const id of ["sel", "date", "time", "color", "range", "text"])
+        $(id).onchange = (e) => log(`${id}: ${e.target.value}`);
+    $("alert").onclick = () => {
+        alert("Hello from the page");
+        log("alert closed");
+    };
+    $("confirm").onclick = () => log("confirm: " + confirm("Really?"));
+    $("prompt").onclick = () => log("prompt: " + prompt("Your name?", "Ada"));
+    $("print").onclick = () => {
+        print();
+        log("print returned");
+    };
+    $("popup").onclick = (e) => {
+        e.preventDefault();
+        const w = open("about:blank", "", "width=300,height=200");
+        log("window.open: " + !!w);
+        w && w.document.write("<title>Small</title>small window");
+    };
+    $("copy").onclick = () =>
+        navigator.clipboard.writeText("from the page").then(
+            () => log("copied"),
+            (e) => log("copy: " + e.name),
+        );
+    $("share").onclick = () =>
+        navigator.share
+            ? navigator.share({ title: "t", url: location.href }).then(
+                  () => log("shared"),
+                  (e) => log("share: " + e.name),
+              )
+            : log("no share");
+    $("geo").onclick = () =>
+        navigator.geolocation.getCurrentPosition(
+            (p) => log("position"),
+            (e) => log("position: " + e.message),
+        );
+    $("note").onclick = () =>
+        window.Notification
+            ? Notification.requestPermission().then((p) => {
+                  log("notifications: " + p);
+                  if (p == "granted") {
+                      const n = new Notification("Hello", { body: "from the page" });
+                      n.onshow = () => log("shown");
+                      n.onerror = () => log("not shown");
+                      n.onclick = () => log("clicked");
+                  }
+              })
+            : log("no notifications");
 </script>

@@ -28,8 +28,12 @@ rights and no optional Windows feature is needed to run it.
 The files copied by the two `get-` scripts belong to Darling's install and to Apple. They stay on this computer:
 `root/`, `build/` and `tests/bin/` are in `.gitignore`. WSL is used only to copy and compile, not to run.
 
+Once before, in WSL: the packages, Darling, its source and `scripts/setup.sh`, as the [front page](../README.md#building-it) says. Then, from the repository's root:
+
     wsl -d safari-on-windows -u root -- bash native/scripts/get-root.sh      # Darling's libraries -> native\root
     wsl -d safari-on-windows -u root -- bash native/scripts/get-safari.sh all # Safari and the stub libraries -> native\root
+    wsl -d safari-on-windows -u root -- bash scripts/build-swiftui.sh        # a quicker SwiftUI, about 10 minutes and 3 GB
+    wsl -d safari-on-windows -u root -- env PREFIX=native/root bash scripts/build-swiftui.sh install # that one -> native\root
     wsl -d safari-on-windows -u root -- bash native/scripts/build-xnu.sh     # XNU's Mach code -> native\build\xnu\xnu.lib
     wsl -d safari-on-windows -u root -- bash native/scripts/build-libs.sh    # FreeType, fontconfig, image libraries for the Mac side
     wsl -d safari-on-windows -u root -- bash native/scripts/build-appkit.sh  # windows for AppKit, fonts, a window test -> native\root
@@ -91,10 +95,14 @@ A web page, in the same way (it prints what the script answers; many lines of We
     Darling's dyld, libSystem, CoreFoundation, ...        unchanged files; two kinds of instruction changed in memory
     ----------------------------------------------------- a small set of Linux system calls + darlingserver's messages
     cider.exe, one for each Mac process:
-      main.cpp loader, faults    patch.cpp instruction changes    entry.asm the way in and out    client.cpp the server, fork, spawn
-      vm.cpp memory    files.cpp files    proc.cpp /proc    events.cpp epoll, timers    sockets.cpp, inet.cpp sockets
-      threads.cpp threads, futexes, signals    instance.cpp the user's account and settings of an instance
-    ciderserver.exe, one for each Mac system: server.cpp processes; mach.cpp answers darlingserver's messages, using
+      main.cpp loader, start    faults.cpp    patch.cpp instruction changes    entry.asm the way in and out    client.cpp the server
+      hooks.cpp changes to Darling's functions    spawn.cpp fork, exec, posix_spawn    vm.cpp memory
+      files.cpp, files_*.cpp files    proc.cpp /proc    events.cpp epoll, timers    sockets.cpp Unix sockets
+      inet.cpp internet sockets    interfaces.cpp the network    linux.cpp the other system calls (their numbers: linux_calls.h)
+      threads.cpp threads    futex.cpp    signals.cpp    elfcalls.cpp what libraries ask of the loader
+      instance.cpp the user's account and settings of an instance
+    ciderserver.exe, one for each Mac system: server.cpp processes; server_*.cpp what they ask for;
+    sandbox*.cpp what Safari's helpers may do; mach*.cpp answer darlingserver's messages, using
     xnu.lib: Apple's open-source XNU Mach code as darlingserver uses it (102 files, no changes to the source)
     ----------------------------------------------------- Win32 and a few ntdll functions
 
@@ -134,7 +142,7 @@ The alternative, writing a libsystem_kernel for Windows, means about 500 BSD cal
 
 - `syscall` instructions in Darling's code are changed at load to jump into `entry.asm`; the rare ones that do not fit
   become an illegal instruction that the fault handler completes.
-- darlingserver's messages are answered in `mach.cpp` by **Apple's XNU code itself**, built for Windows by
+- darlingserver's messages are answered in `mach*.cpp` by **Apple's XNU code itself**, built for Windows by
   `build-xnu.sh` (clang's `cygnus` target has the 64-bit `long` it expects). A Mach message there and back took
   20-24 µs when the kernel code was in the same process, and takes about 54 µs through the server (150 µs on a very busy computer).
 - At the boundary the code switches from the Mac stack to the thread's own Windows stack and from the System V to the
@@ -164,7 +172,7 @@ The alternative, writing a libsystem_kernel for Windows, means about 500 BSD cal
 
 - **Ports**: `ciderserver.exe` holds XNU's code, as darlingserver does in Darling. Each thread has a slot in shared memory for its messages;
   both sides spin for a few microseconds before they wait. XNU's code reaches a program's memory, files and threads through hooks
-  (`mach.cpp`), which use Windows' calls for other processes. The alternative, the kernel's tables in memory shared by
+  (`mach_kernel.cpp`), which use Windows' calls for other processes. The alternative, the kernel's tables in memory shared by
   all programs, would save about 4 µs a message, but one crash would damage every program.
 - **Starting programs**: `posix_spawn` is answered as a whole with a new cider.exe; descriptors go along as duplicated handles, ports
   through the server. Services and other background processes are in a job object, so none is left when the server ends.
@@ -178,15 +186,18 @@ The alternative, writing a libsystem_kernel for Windows, means about 500 BSD cal
 Pages (`WebContent`) and the network's process run with a token that opens nothing in Windows, in a job of their own, without win32k (`sandbox.cpp`, `box_enter` in `client.cpp`). The process for graphics can be shut in on request: it then has the rights of any user, but none of this one's, and a desktop of its own, as Windows' drivers need more. What they need they ask `ciderserver.exe` for, which decides by who asks:
 files by their real names, Mach messages to `launchd` in XNU's own send path (`patches/message-filter.patch`; run `build-xnu.sh` again when it changes), sockets, but not for pages.
 `CIDER_SANDBOX=page,network` (the default; `graphics` can be added) names who is shut in, `0` nobody; `CIDER_SANDBOX_LOG=1` writes refusals to `cider.log`. `tests/sandbox.py` plays the attacker, `tests/files.py` the honest page. The whole story, and what is still open: [docs/sandbox.md](../docs/sandbox.md).
-New code in `src/` that opens files or asks Windows for anything has to work for these processes too: use `win_open` and the like in `files.cpp`, and ask Windows what never changes before `box_enter`.
+New code in `src/` that opens files or asks Windows for anything has to work for these processes too: use `win_open` and the like in `files_windows.cpp`, and ask Windows what never changes before `box_enter`.
 
 ### Windows
 
 Darling's AppKit is unchanged on disk (`compat/` corrects it in Safari's processes, and puts another constraint solver in the place of its own). It looks for its window system in `Resources/Backends`, so `build-appkit.sh` puts ours there, one for
 CoreGraphics and one for AppKit, in place of X11 and Wayland:
 
-    AppKit <- appkit/AppKit.m         NSDisplay and window class, title bar, drawing into a bitmap in memory
-    CoreGraphics <- appkit/CoreGraphics.m    connection, window-server windows, screens, pointer, keyboard, clipboard
+    AppKit <- appkit/AppKit.m                NSDisplay: events, screens, pointer
+              AppKitWindow.m, TitleBar.m     the window class, which draws into a bitmap in memory; its title bar
+              FilePanels.m, Explorer.m, Dragging.m    Windows' file dialogs, opening folders and links, drag and drop
+    CoreGraphics <- appkit/CoreGraphics.m    connection, screens, keyboard
+              CoreGraphicsWindow.m, Clipboard.m    window-server windows; the clipboard
     ------------------------------    one call, window_call(operation, arguments); src/window.h lists the operations
     cider: src/window.cpp          one thread owns all Win32 windows; events wait in a queue whose descriptor the run loop watches
 
@@ -197,8 +208,9 @@ CoreGraphics and one for AppKit, in place of X11 and Wayland:
   window gives it its size back under the pointer (`pull_out`). A window that was maximised at the end is so again at the next start. F11 is the Mac's full screen.
 - **The click that brings a window to the front also counts**, as on Windows. A Mac only activates the window.
 - When a window comes to another monitor `compat/screens.m` says so; Darling does not, and pages went on with the first one's size.
-- **A pulled edge follows the mouse at each refresh**, whatever the Mac side does. Its last picture stays at the top left until the next one comes, and what is
-  new beside it gets the colour of its edge.
+- **A pulled edge and what is in the window move together** (`step_together` in `window.cpp`): each step waits for the Mac side's picture of the new size, up to 40 ms. If pictures take
+  longer than that the edge goes ahead and follows the mouse at each refresh; the last picture stays at the top left until the next one comes, and what is new beside it gets the colour
+  of its edge. Below 28 ms they move together again, and each new pull begins that way.
 - Points are 1/96 inch times the monitor's scale; the backing scale factor follows the monitor (per monitor, version 2).
 - Menus, tooltips and sheets never take the focus. A click elsewhere closes a menu.
 - Ctrl is Command, Alt is Option, the Windows key is Control. Ctrl+Tab stays Control+Tab, and these are Windows' own: Ctrl with Backspace,
@@ -287,7 +299,7 @@ On the computer above (December 2026):
 | the same, from the click until the details are there; a card growing under the pointer | 4.1 to 4.5 s; 31 to 35 pictures/s | 2.1 to 2.7 s; 40 to 54 |
 | the sidebar sliding in | 3 pictures | 15 to 18 pictures |
 | an edge pulled at 700 points/s: the frame is behind by, and moves in | 16 to 18 points, a seventh of the refreshes | 3 points, nearly every refresh |
-| the same, sizes of the content a second: start page, BBC | 2 to 4, 7 | 6 to 10, 10 to 19 |
+| the same, sizes of the content a second: start page, BBC | 2 to 4, 7 | 14 to 21, 35 to 38 |
 
 - What waits most while a page loads is WebKit's page process itself (scripts, layout), then painting in the GPU process, which uses the processor.
 - An open page costs nothing unless something on it moves. Then each picture is drawn by OpenGL as a whole and read back.
@@ -296,11 +308,11 @@ On the computer above (December 2026):
 - What costs least is what is not done twice. For figma.com, Figma's files and pages like them:
   - What a server sends reaches WebKit in fewer pieces (`compat/pieces.m`): curl gives 16 KB at a time, and each was a message through three processes.
   - Pictures go to the graphics card through mapped memory (`gl.cpp`, `CIDER_PLAIN_UPLOADS=1` for the old way), and from one process to another in memory that stays mapped where it is
-    (`nameless` in `threads.cpp`, `park` and `surface_views` in `vm.cpp`). A new view of a 7 MB picture costs 4 ms in page faults alone, a kept one nothing. They lay in files on the disk before.
+    (`nameless` in `elfcalls.cpp`, `park` and `surface_views` in `vm.cpp`). A new view of a 7 MB picture costs 4 ms in page faults alone, a kept one nothing. They lay in files on the disk before.
     `CIDER_SURFACE_FILES=1` and `CIDER_NEW_VIEWS=1` bring both back.
   - The finished window is copied and put together 48 rows at a time, so that it stays in the processor's cache (`CIDER_WHOLE_PICTURES=1`: as a whole).
   - A change that nobody sees draws nothing (`compat/unseen.m`): a film far down the page, a row of logos that slides by above. The window was drawn 60 times a second for them.
-  - What happened at a Mach port is told with the question whether something happened, not in three more trips (`PortChannel::look` in `mach.cpp`, `CIDER_PORT_NOTICES=1`).
+  - What happened at a Mach port is told with the question whether something happened, not in three more trips (`PortChannel::look` in `mach_channels.cpp`, `CIDER_PORT_NOTICES=1`).
   - Films decode on a few threads for all, not on some for each (`CIDER_MANY_WORKERS=1`), and large still pictures on as many as their size is worth (`threadsFor` in `codecs/pictures.c`).
 - The wheel: a page that listens to it is asked at the start of a turn, and what follows scrolls without waiting for its script, as on a Mac (`compat/wheel.m`).
 - WebGL: shaders are made ready in the background when the page compiles them, and kept in WebKit's cache folder for the next time (`compat/webglstore.m`); before, each held up the page when it was first
@@ -348,7 +360,11 @@ On the computer above (December 2026):
   `tests/smooth/painting.html` and `moving-parts.html` show many kinds of drawing on a page that stands still: screenshots before and after a change must be equal.
 - `python native\tests\smooth.py cards` measures a page of films: a card that grows, its details opening and closing (`tests/smooth/cards.html`).
 - Shadows of letters are painted in a small part of a kept picture (`compat/painting.m`): Netflix has hundreds of words with one.
-- Pulling the edge of the start page: each size costs about 100 to 150 ms while the PC is busy; the window has 320 views and 1650 constraints and is laid out about three times for each.
+- Pulling the edge of the start page: each size costs about 45 ms, more while the PC is busy; the window has 320 views and 1650 constraints. No single part of it stands out any more.
+
+- **"Hide IP address from trackers"** needs a relay of Apple's on a Mac. Here `compat/trackers.m` answers Safari in that service's place, keeps the choice, and while it is on gives every page
+  a content rule list made from the list of trackers that Safari brings along, so that nothing is loaded from them. `python native\tests\trackers.py` checks 11 kinds of requests against a tracker of
+  our own: with the box on not one connection may reach it, from the first page after a start.
 
 ## Known gaps
 

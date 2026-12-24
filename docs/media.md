@@ -1,7 +1,6 @@
 # Pictures, video and sound in web pages
 
-How WebKit's media needs are met on Darling, what was built here, and what is left. There are two versions: in WSL, with Linux' libraries, and native
-(`native/`), without. Tests: `tests/media` and `native/tests/media` (see the end). Video calls: [calls.md](calls.md).
+How WebKit's media needs are met on Darling, what was built here, and what is left. Tests: `tests/media` and `native/tests/media` (see the end). Video calls: [calls.md](calls.md).
 
 ## What works
 
@@ -11,7 +10,7 @@ How WebKit's media needs are met on Darling, what was built here, and what is le
 | `<video>`, `<audio>` | MP4 with H.264, HEVC or AV1; WebM with VP9 and Opus; MP3, M4A, AAC, WAV | Ogg, FLAC, VP8 with Vorbis: `canPlayType` says no |
 | HLS (`.m3u8` in `<video>`) | recorded and live; MPEG-TS, MP4 pieces, bare AAC; sound in a list of its own; AES-128; quality chosen by the speed of the line | subtitles, low-latency parts, SAMPLE-AES, films with pictures only for fast winding |
 | MediaSource | MP4 with H.264, HEVC or AV1; WebM with VP9 and Opus | the rest: `isTypeSupported` says no |
-| Sound | films and Web Audio: WASAPI (native), PulseAudio (WSL) | in WSL it needs a PulseAudio server, see below. Native Web Audio: small gaps when the computer is very busy |
+| Sound | films and Web Audio: WASAPI | Web Audio: small gaps when the computer is very busy |
 | CSS | filters, shadows, repeated backgrounds, blending, 3D, everything that scrolls or moves in a layer of its own | see the limits |
 | Drawing | canvas, WebGL 1 and 2: shadows, uniform blocks, instances, drawing into pictures. about 25 of three.js' examples were looked at and all draw; five measured by their own counters ran at 60 to 72 pictures a second, heavier ones were seen at 19 to 30 | WebGPU: it is switched off, so pages take WebGL 2 instead. Smooth edges in WebGL. Values that are the same in a whole shape (`flat`) come from another corner in indexed fans and loops |
 | Site icons | sidebar and tabs | |
@@ -20,8 +19,7 @@ How WebKit's media needs are met on Darling, what was built here, and what is le
 
 The native version plays films with PlayReady, the protection that is built into Windows, through Windows' public interfaces, in the way Firefox and Chromium do.
 Apple's own FairPlay is a part of macOS and does not exist here. Tried with Microsoft's public test film in two common players (dash.js and shaka), and with Netflix.
-A service can refuse a program that it has not approved, and a service that sees "Safari" may ask for FairPlay only. Cider does not pretend to be another browser by itself.
-In WSL nothing of this exists.
+A service can refuse a program that it has not approved, and a service that sees "Safari" may ask for FairPlay only. What Cider does then is below, under Netflix.
 
 **Netflix plays when it takes Safari for Edge on Windows, and not otherwise.** Cider sees to that itself, or the user does with "Microsoft Edge — Windows" (not macOS or Android) in Safari's own menu Develop > User Agent. Its script chooses the protection by the browser's name.
 For Safari it asks for Apple's FairPlay alone (`com.apple.fps.3_0`), gets `NotSupportedError`, which is the truth, and the page shows error UI3001 (its own error is 7701).
@@ -78,12 +76,12 @@ Microsoft's test film took 5 to 24 seconds from the page's opening to its first 
 |---|---|
 | `codecs/`, `scripts/build-codecs.sh` | libwebp, dav1d and libavif at fixed versions with checksums, plus our own GIF, APNG and ICO reader, in one library |
 | `compat/pictures.m`, `icons.m` | give those to ImageIO; write `.ico`, the form in which Safari keeps site icons |
-| `media/films.m`, `file.m`, `mp4.m` | the player for MP4 and sound files. WebKit's own session loads the data, so cookies, blobs and TLS checks stay WebKit's |
+| `media/films.m`, `filmitem.m`, `filmplayer.m`, `file.m`, `mp4.m` | the player for MP4 and sound files. WebKit's own session loads the data, so cookies, blobs and TLS checks stay WebKit's |
 | `media/decoding.m` | the call with which WebKit decodes H.264 and HEVC itself, when a page counts or draws a film's pictures |
-| `media/hls.m` | HLS: reads the lists, takes MPEG-TS, MP4 and AAC pieces apart, keeps up with a live list, picks the quality |
+| `media/hls.m`, `hlsplaylists.m`, `hlssegments.m` | HLS: reads the lists, takes MPEG-TS, MP4 and AAC pieces apart, keeps up with a live list, picks the quality |
 | `media/streamparser.m` | MP4 pieces for MediaSource |
-| `media/renderers.m` | decode, keep frames, show each at its time; sound along the same clock. Its queues must give back a picture's memory after each picture, not after a whole batch: that held up the next ones, and most of a film with 60 a second was lost when the page was busy too |
-| `media/coremedia.m`, `opus.m`, `pixels.m` | the parts of CoreMedia, the Opus decoder and the pixel formats that Darling lacks |
+| `media/renderers.m`, `frames.m`, `videorenderer.m`, `soundrenderer.m` | decode, keep frames, show each at its time; sound along the same clock. Its queues must give back a picture's memory after each picture, not after a whole batch: that held up the next ones, and most of a film with 60 a second was lost when the page was busy too |
+| `media/coremedia.m`, `formats.m`, `timebases.m`, `bufferqueues.m`, `opus.m`, `pixels.m` | the parts of CoreMedia, the Opus decoder and the pixel formats that Darling lacks |
 | `media/sound.m`, `routing.m` | Web Audio, enough sound kept ready, media keys (there are none) |
 | `compat/filters.m`, `tiles.m`, `webgl.m`, `softlink.m`, `videolayers.m` | drawing |
 | `compat/filmlayers.m` | a film's picture goes from the GPU process to the window as it is, without OpenGL in between |
@@ -91,7 +89,7 @@ Microsoft's test film took 5 to 24 seconds from the page's opening to its first 
 | `compat/frames.m`, `fullscreen.m` | when layers are drawn; a page's element in full screen, and WebKit's settings that differ here |
 
 `media/*.m` become `libsafari_media.dylib`, loaded when a process first opens AVFoundation, CoreMedia or VideoToolbox. WebKit finds these functions
-with `dlsym`, which `compat/softlink.m` answers. In WSL, H.264, HEVC, VP9, AV1, AAC and MP3 are decoded by Linux' FFmpeg, which Darling calls.
+with `dlsym`, which `compat/softlink.m` answers.
 
 `scripts/setup.sh` builds all of this. `build-codecs.sh` needs `nasm meson ninja-build cmake`; the test files need `ffmpeg webp libavif-bin`.
 
@@ -158,15 +156,13 @@ Safari behind the other windows, on one computer (Windows 11, RTX 5080) whose gr
 `CIDER_SOUND=silent` plays silence to Windows' output, `CIDER_SOUND_FILE=<file.wav>` writes the sound to a file instead, `CIDER_SOUND_STATS=<start of a path>` counts
 seconds, loudness and holes (moments at which Windows wanted sound and got none) in a `.json` for each stream. The tests always use one of them, so they are silent.
 
-## Sound in WSL
-
-Darling's CoreAudio is a client of PulseAudio. WSL's own server (WSLg) is off with `guiApplications=false` in `.wslconfig`; without a server films play
-silently. Sound was tested with a server of our own whose output was recorded. Hearing it through WSLg was not tested.
-
 ## Known limits
 
-- YouTube: shortly after the film starts it stands still for about half a second, once. YouTube moves its player in the page then, WebKit takes the film's layer
-  out until the page's next update, and that waits for YouTube's own scripts.
+- YouTube, about a second after the start. It replaces its sound then: WebKit empties the sound renderer and stops the clock until the page has sent the new sound, and the page
+  is busy with its scripts. That was a pause of 0.2 to 0.8 s in about half of all starts. Now the old sound and the picture go on until the new sound is there (`flush` in `media/soundrenderer.m`, `forNewSound`
+  in `media/renderers.m`; without new sound the clock stops after 1.5 s; a pause that the page asks for is one at once). YouTube also moves its player in the page, and now and then
+  WebKit throws the film's layer away for that, until YouTube's scripts have finished. WebKit hands over only about 0.17 s of pictures ahead, so there is nothing to go on with: the last
+  picture stays there (`compat/filmstill.m`) and the sound goes on, where there was a hole in the page. In 28 starts on a busy PC: 25 without a pause, 2 with a still picture of 1.5 to 1.9 s, 1 was another film.
 - `backdrop-filter` does nothing. A filter on a box in a layer of its own (`will-change`, a running animation) is not drawn.
 - `background-repeat: space` is wrong, and a `box-shadow` on a box without a background is missing.
 - `videoWidth` is 0 for a moment after `loadedmetadata`. `getVideoPlaybackQuality` counts nothing for WebM.
@@ -216,6 +212,8 @@ So decoding and showing exist. What lacks is the middle: loading over HTTP, Core
     python native/tests/media/stream.py faults                        # a server that refuses or does not answer now and then
     python native/tests/media/stream.py --minutes 4 hlsjs:live        # the same stream through MediaSource
     python native/tests/media/stream.py --minutes 4 twitch            # the most watched channel; twitch:name for one of your choice
+    python native/tests/media/stream.py begin                         # YouTube's first seconds: what the page did, and when nothing new was on the screen; begin:URL for another page
+    python native/tests/media/stream.py moved                         # a page that moves a playing film and is then busy; films that are closed
     python native/tests/media/stream.py drm                           # what pages are told about protected films
     python native/tests/media/stream.py playready playready:shaka playready:opensound     # Microsoft's test film; with CIDER_FILM_TEST=1 plain green stands for the film, to check its place
 

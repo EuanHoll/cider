@@ -1,6 +1,6 @@
 @echo off
-rem Makes the package that others may have: native\build\dist. For developers; needs WSL and Visual Studio, and once before it build-xnu.sh,
-rem build-libs.sh, build-ffmpeg.sh, build-swiftui.sh and build-llvm.cmd. Apple's image is only read (setup\pack-mac.sh says what for). Usage: pack.cmd <SafariTechnologyPreview.dmg>
+rem Makes the program that others may have: native\build\one\Cider Setup.exe, and the same as a folder: native\build\dist. For developers; needs WSL and Visual Studio, and once before it every step of
+rem "Building it" in the front page's README.md. Apple's image is only read (setup\pack-mac.sh says what for). Usage: pack.cmd <SafariTechnologyPreview.dmg>
 setlocal
 if not exist "%~1" echo usage: pack.cmd ^<SafariTechnologyPreview.dmg^> & exit /b 1
 if not defined DISTRO set DISTRO=safari-on-windows
@@ -17,4 +17,5 @@ copy /y "%N%\build\cider-llvm.dll" "%N%\build\dist\files" >nul || (echo run scri
 copy /y "%N%\Safari.exe" "%N%\build\dist\files" >nul && copy /y "%N%\build\setup\Cider Setup.exe" "%N%\build\dist" >nul || exit /b 1
 for /f "usebackq delims=" %%i in (`wsl -d %DISTRO% -u root -- wslpath -a "%~dp0."`) do set LINUX=%%i
 for /f "usebackq delims=" %%i in (`wsl -d %DISTRO% -u root -- wslpath -a "%~f1"`) do set IMAGE=%%i
-wsl -d %DISTRO% -u root -- bash "%LINUX%/pack-mac.sh" "%IMAGE%" "%USERNAME%"
+wsl -d %DISTRO% -u root -- bash "%LINUX%/pack-mac.sh" "%IMAGE%" "%USERNAME%" || exit /b 1
+wsl -d %DISTRO% -u root -- python3 -I "%LINUX%/one-file.py" "%LINUX%/../build/dist" "%LINUX%/../build/one/Cider Setup.exe"

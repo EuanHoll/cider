@@ -1,11 +1,103 @@
-<!doctype html><title>instances</title><style>canvas{width:200px;height:120px;margin:4px;outline:1px solid #888}body{font:12px sans-serif}</style>
-<p>Each picture must show a row of 8 squares, from dark to light: by attribute, by gl_InstanceID, by gl_VertexID, by a block of matrices, with an index buffer, by a number, a whole number and another, and a whole number alone given to the fragment shader, by inverse().<br><script>
-const vs={attribute:'layout(location=1) in float n;float N(){return n;}',instance:'float N(){return float(gl_InstanceID);}',vertex:'float N(){return float(gl_VertexID/6);}',block:'layout(std140) uniform B{mat4 m[8];};float N(){return m[gl_InstanceID][3][0];}',indexed:'float N(){return float(gl_InstanceID);}',skipped:'out float w;float N(){w=float(gl_InstanceID);return float(gl_InstanceID);}',both:'flat out uint w;float N(){w=uint(gl_InstanceID);return float(gl_InstanceID);}',flat:'flat out uint w;float N(){w=uint(gl_InstanceID);return float(gl_InstanceID);}',inverse:'float N(){mat3 m=mat3(2.,0.,0.,0.,4.,0.,float(gl_InstanceID),0.,1.);return -2.*inverse(m)[2][0];}'};
-for(const k in vs){const c=document.createElement('canvas');c.width=400;c.height=240;document.body.append(c);const g=c.getContext('webgl2',{preserveDrawingBuffer:true});
-const s=(t,x)=>{const h=g.createShader(t);g.shaderSource(h,'#version 300 es\nprecision highp float;\n'+x);g.compileShader(h);if(!g.getShaderParameter(h,g.COMPILE_STATUS))document.body.append(g.getShaderInfoLog(h));return h};
-const p=g.createProgram();g.attachShader(p,s(g.VERTEX_SHADER,'layout(location=0) in vec2 p;out float v;'+vs[k]+'void main(){float n=N();v=.2+n*.1;gl_Position=vec4((p*.8+n*2.-7.)/8.*vec2(1,0)+vec2(0,p.y*.3),0,1);}'));g.attachShader(p,s(g.FRAGMENT_SHADER,(k=='flat'||k=='both'?'flat in uint w;':k=='skipped'?'in float w;':'')+'in float v;out vec4 o;void main(){float c='+(k=='flat'||k=='skipped'?'.2+float(w)*.1':k=='both'?'v*.5+.1+float(w)*.05':'v')+';o=vec4(c,c,0,1);}'));g.linkProgram(p);if(!g.getProgramParameter(p,g.LINK_STATUS))document.body.append(g.getProgramInfoLog(p));g.useProgram(p);
-const q=[-1,-1,1,-1,1,1,-1,-1,1,1,-1,1],buf=(t,d)=>{const b=g.createBuffer();g.bindBuffer(t,b);g.bufferData(t,d,g.STATIC_DRAW);return b};buf(g.ARRAY_BUFFER,new Float32Array(k=='vertex'?Array(8).fill(q).flat():q));g.enableVertexAttribArray(0);g.vertexAttribPointer(0,2,g.FLOAT,false,0,0);
-if(k=='attribute'){buf(g.ARRAY_BUFFER,new Float32Array([0,1,2,3,4,5,6,7]));g.enableVertexAttribArray(1);g.vertexAttribPointer(1,1,g.FLOAT,false,0,0);g.vertexAttribDivisor(1,1)}
-if(k=='block'){const m=new Float32Array(128);for(let i=0;i<8;i++)m[i*16+12]=i;g.bindBufferBase(g.UNIFORM_BUFFER,0,buf(g.UNIFORM_BUFFER,m));g.uniformBlockBinding(p,g.getUniformBlockIndex(p,'B'),0)}
-g.clearColor(.1,.1,.3,1);g.clear(g.COLOR_BUFFER_BIT);if(k=='indexed'){buf(g.ELEMENT_ARRAY_BUFFER,new Uint16Array([0,1,2,3,4,5]));g.drawElementsInstanced(g.TRIANGLES,6,g.UNSIGNED_SHORT,0,8)}else if(k=='vertex')g.drawArrays(g.TRIANGLES,0,48);else g.drawArraysInstanced(g.TRIANGLES,0,6,8);const e=g.getError();document.body.append(k+(e?' error '+e:''))}
-</script>
+<!doctype html><title>instances</title
+><style>
+    canvas {
+        width: 200px;
+        height: 120px;
+        margin: 4px;
+        outline: 1px solid #888;
+    }
+    body {
+        font: 12px sans-serif;
+    }
+</style>
+<p>
+    Each picture must show a row of 8 squares, from dark to light: by attribute, by gl_InstanceID, by gl_VertexID, by a
+    block of matrices, with an index buffer, by a number, a whole number and another, and a whole number alone given to
+    the fragment shader, by inverse().<br />
+    <script>
+        const vs = {
+            attribute: "layout(location=1) in float n;float N(){return n;}",
+            instance: "float N(){return float(gl_InstanceID);}",
+            vertex: "float N(){return float(gl_VertexID/6);}",
+            block: "layout(std140) uniform B{mat4 m[8];};float N(){return m[gl_InstanceID][3][0];}",
+            indexed: "float N(){return float(gl_InstanceID);}",
+            skipped: "out float w;float N(){w=float(gl_InstanceID);return float(gl_InstanceID);}",
+            both: "flat out uint w;float N(){w=uint(gl_InstanceID);return float(gl_InstanceID);}",
+            flat: "flat out uint w;float N(){w=uint(gl_InstanceID);return float(gl_InstanceID);}",
+            inverse:
+                "float N(){mat3 m=mat3(2.,0.,0.,0.,4.,0.,float(gl_InstanceID),0.,1.);return -2.*inverse(m)[2][0];}",
+        };
+        for (const k in vs) {
+            const c = document.createElement("canvas");
+            c.width = 400;
+            c.height = 240;
+            document.body.append(c);
+            const g = c.getContext("webgl2", { preserveDrawingBuffer: true });
+            const s = (t, x) => {
+                const h = g.createShader(t);
+                g.shaderSource(h, "#version 300 es\nprecision highp float;\n" + x);
+                g.compileShader(h);
+                if (!g.getShaderParameter(h, g.COMPILE_STATUS)) document.body.append(g.getShaderInfoLog(h));
+                return h;
+            };
+            const p = g.createProgram();
+            g.attachShader(
+                p,
+                s(
+                    g.VERTEX_SHADER,
+                    "layout(location=0) in vec2 p;out float v;" +
+                        vs[k] +
+                        "void main(){float n=N();v=.2+n*.1;gl_Position=vec4((p*.8+n*2.-7.)/8.*vec2(1,0)+vec2(0,p.y*.3),0,1);}",
+                ),
+            );
+            g.attachShader(
+                p,
+                s(
+                    g.FRAGMENT_SHADER,
+                    (k == "flat" || k == "both" ? "flat in uint w;" : k == "skipped" ? "in float w;" : "") +
+                        "in float v;out vec4 o;void main(){float c=" +
+                        (k == "flat" || k == "skipped"
+                            ? ".2+float(w)*.1"
+                            : k == "both"
+                              ? "v*.5+.1+float(w)*.05"
+                              : "v") +
+                        ";o=vec4(c,c,0,1);}",
+                ),
+            );
+            g.linkProgram(p);
+            if (!g.getProgramParameter(p, g.LINK_STATUS)) document.body.append(g.getProgramInfoLog(p));
+            g.useProgram(p);
+            const q = [-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1],
+                buf = (t, d) => {
+                    const b = g.createBuffer();
+                    g.bindBuffer(t, b);
+                    g.bufferData(t, d, g.STATIC_DRAW);
+                    return b;
+                };
+            buf(g.ARRAY_BUFFER, new Float32Array(k == "vertex" ? Array(8).fill(q).flat() : q));
+            g.enableVertexAttribArray(0);
+            g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
+            if (k == "attribute") {
+                buf(g.ARRAY_BUFFER, new Float32Array([0, 1, 2, 3, 4, 5, 6, 7]));
+                g.enableVertexAttribArray(1);
+                g.vertexAttribPointer(1, 1, g.FLOAT, false, 0, 0);
+                g.vertexAttribDivisor(1, 1);
+            }
+            if (k == "block") {
+                const m = new Float32Array(128);
+                for (let i = 0; i < 8; i++) m[i * 16 + 12] = i;
+                g.bindBufferBase(g.UNIFORM_BUFFER, 0, buf(g.UNIFORM_BUFFER, m));
+                g.uniformBlockBinding(p, g.getUniformBlockIndex(p, "B"), 0);
+            }
+            g.clearColor(0.1, 0.1, 0.3, 1);
+            g.clear(g.COLOR_BUFFER_BIT);
+            if (k == "indexed") {
+                buf(g.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 3, 4, 5]));
+                g.drawElementsInstanced(g.TRIANGLES, 6, g.UNSIGNED_SHORT, 0, 8);
+            } else if (k == "vertex") g.drawArrays(g.TRIANGLES, 0, 48);
+            else g.drawArraysInstanced(g.TRIANGLES, 0, 6, 8);
+            const e = g.getError();
+            document.body.append(k + (e ? " error " + e : ""));
+        }
+    </script>
+</p>

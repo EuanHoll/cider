@@ -1,52 +1,273 @@
-<!doctype html><meta charset=utf-8><title>drawing</title><!-- A drawing program as Figma's is: one large WebGL picture, many shaders at the start, shapes filled by way of the stencil (with no picture to write colours to), kept in tiles; the wheel moves the sheet.
+<!doctype html><meta charset="utf-8" /><title>drawing</title
+><!-- A drawing program as Figma's is: one large WebGL picture, many shaders at the start, shapes filled by way of the stencil (with no picture to write colours to), kept in tiles; the wheel moves the sheet.
      ?shaders=80 so many different ones, ?shapes=400, ?fresh: shaders that were never seen before, ?turn: the sheet moves by itself -->
-<style>html, body { margin: 0; height: 100%; overflow: hidden; background: #444; font: 14px sans-serif } canvas { position: absolute; top: 40px; left: 0; width: 100%; height: calc(100% - 40px) } p { margin: 0; padding: 11px; color: #fff; height: 18px }</style>
-<p id=say>Drawing</p><canvas id=c></canvas><script>
-const q = new URLSearchParams(location.search), many = +(q.get('shaders') ?? 80), shapes = +(q.get('shapes') ?? 400), fresh = q.has('fresh') ? Math.random() : 0, began = performance.now(), wrong = [];
-const g = c.getContext('webgl2', { antialias: false, alpha: false, stencil: true }), size = () => { c.width = c.clientWidth * devicePixelRatio; c.height = c.clientHeight * devicePixelRatio }; size(); onresize = () => { size(); ask() };
-const vertex = `#version 300 es
+<style>
+    html,
+    body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #444;
+        font: 14px sans-serif;
+    }
+    canvas {
+        position: absolute;
+        top: 40px;
+        left: 0;
+        width: 100%;
+        height: calc(100% - 40px);
+    }
+    p {
+        margin: 0;
+        padding: 11px;
+        color: #fff;
+        height: 18px;
+    }
+</style>
+<p id="say">Drawing</p>
+<canvas id="c"></canvas>
+<script>
+    const q = new URLSearchParams(location.search),
+        many = +(q.get("shaders") ?? 80),
+        shapes = +(q.get("shapes") ?? 400),
+        fresh = q.has("fresh") ? Math.random() : 0,
+        began = performance.now(),
+        wrong = [];
+    const g = c.getContext("webgl2", { antialias: false, alpha: false, stencil: true }),
+        size = () => {
+            c.width = c.clientWidth * devicePixelRatio;
+            c.height = c.clientHeight * devicePixelRatio;
+        };
+    size();
+    onresize = () => {
+        size();
+        ask();
+    };
+    const vertex = `#version 300 es
 in vec2 at; uniform vec4 place; uniform vec2 move; out vec2 uv; void main() { uv = at; gl_Position = vec4((at * place.zw + place.xy + move) * 2. - 1., 0, 1); }`;
-const start = (v, f) => { const p = g.createProgram(); for (const [k, s] of [[g.VERTEX_SHADER, v], [g.FRAGMENT_SHADER, f]]) { const x = g.createShader(k); g.shaderSource(x, s); g.compileShader(x); g.attachShader(p, x) } g.bindAttribLocation(p, 0, 'at'); g.linkProgram(p); return p };
-const ready = (p, name) => { if (!g.getProgramParameter(p, g.LINK_STATUS)) wrong.push(name + ' does not link: ' + g.getProgramInfoLog(p)); return p };
-// each a different mix of colour, edge and blur, like the kinds of paint a drawing program has
-const kind = i => `#version 300 es
-precision highp float; in vec2 uv; uniform vec4 color; uniform sampler2D tile; out vec4 o; const float K = ${(i * .013 + fresh).toFixed(6)};
+    const start = (v, f) => {
+        const p = g.createProgram();
+        for (const [k, s] of [
+            [g.VERTEX_SHADER, v],
+            [g.FRAGMENT_SHADER, f],
+        ]) {
+            const x = g.createShader(k);
+            g.shaderSource(x, s);
+            g.compileShader(x);
+            g.attachShader(p, x);
+        }
+        g.bindAttribLocation(p, 0, "at");
+        g.linkProgram(p);
+        return p;
+    };
+    const ready = (p, name) => {
+        if (!g.getProgramParameter(p, g.LINK_STATUS)) wrong.push(name + " does not link: " + g.getProgramInfoLog(p));
+        return p;
+    };
+    // each a different mix of colour, edge and blur, like the kinds of paint a drawing program has
+    const kind = (i) => `#version 300 es
+precision highp float; in vec2 uv; uniform vec4 color; uniform sampler2D tile; out vec4 o; const float K = ${(i * 0.013 + fresh).toFixed(6)};
 vec3 turn(vec3 c, float a) { float s = sin(a), k = cos(a); return mat3(k, s, 0, -s, k, 0, 0, 0, 1) * c; }
-void main() { vec4 c = color; ${i & 1 ? 'c.rgb = mix(c.rgb, turn(c.rgb, uv.x * K), .2);' : ''} ${i & 2 ? 'for (int k = 0; k < 5; k++) c.rgb += texture(tile, uv + vec2(float(k) - 2., 0) * .002 * K).rgb * .001;' : ''}
-${i & 4 ? 'float d = length(uv - .5); c.a *= 1. - smoothstep(.49, .5, d);' : ''} ${i & 8 ? 'c.rgb = pow(max(c.rgb, 0.), vec3(1. + K * .01));' : ''} ${i & 16 ? 'c.rgb = c.rgb * (1. - uv.y * .3) + uv.y * .3 * K * .1;' : ''} o = vec4(c.rgb * c.a, c.a) + K * 1e-6; }`;
-const all = Array.from({ length: many }, (_, i) => start(vertex, kind(i))), fill = start(vertex, `#version 300 es
-precision highp float; in vec2 uv; out vec4 unseen; void main() { unseen = vec4(uv, 0, 1); if (uv.x * uv.x > uv.y) discard; }`), show = start(vertex, `#version 300 es
-precision highp float; in vec2 uv; uniform sampler2D tile; out vec4 o; void main() { o = texture(tile, uv); }`), two = start(vertex, `#version 300 es
-precision highp float; in vec2 uv; layout(location = 0) out vec4 a; layout(location = 1) out vec4 b; void main() { a = vec4(1, .5, 0, 1); b = vec4(0, 0, 1, 1); }`);
-all.forEach((p, i) => ready(p, 'paint ' + i)); ready(fill, 'the stencil'); ready(show, 'the tile'); ready(two, 'two colours'); const compiled = performance.now() - began;
-const b = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, b); g.bufferData(g.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), g.STATIC_DRAW); g.enableVertexAttribArray(0); g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
-const set = (p, x, y, w, h, mx = 0, my = 0, color) => { g.useProgram(p); g.uniform4f(g.getUniformLocation(p, 'place'), x, y, w, h); g.uniform2f(g.getUniformLocation(p, 'move'), mx, my); color && g.uniform4fv(g.getUniformLocation(p, 'color'), color); g.drawArrays(g.TRIANGLE_STRIP, 0, 4) };
-const target = (w, h) => { const t = g.createTexture(); g.bindTexture(g.TEXTURE_2D, t); g.texStorage2D(g.TEXTURE_2D, 1, g.RGBA8, w, h); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR); return t };
-const W = 512, stencil = g.createRenderbuffer(), only = g.createFramebuffer(), both = g.createFramebuffer(); g.bindRenderbuffer(g.RENDERBUFFER, stencil); g.renderbufferStorage(g.RENDERBUFFER, g.DEPTH24_STENCIL8, W, W);
-for (const f of [only, both]) { g.bindFramebuffer(g.FRAMEBUFFER, f); g.framebufferRenderbuffer(g.FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, stencil) }
-let seed = 7; const chance = () => (seed = seed * 16807 % 2147483647) / 2147483647, tiles = [], blank = target(4, 4); g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, 4, 4, g.RGBA, g.UNSIGNED_BYTE, new Uint8Array(64).fill(200));
-const paint = n => { const t = target(W, W); g.bindFramebuffer(g.FRAMEBUFFER, both); g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, t, 0); g.viewport(0, 0, W, W); g.disable(g.STENCIL_TEST); g.clearColor(1, 1, 1, 1); g.clear(g.COLOR_BUFFER_BIT | g.STENCIL_BUFFER_BIT); g.bindTexture(g.TEXTURE_2D, blank);
-    for (let i = 0; i < n; i++) {
-        const x = chance() * .85, y = chance() * .85, w = .05 + chance() * .2, h = .05 + chance() * .2;
-        g.bindFramebuffer(g.FRAMEBUFFER, only); g.drawBuffers([g.NONE]); g.enable(g.STENCIL_TEST); g.stencilFunc(g.ALWAYS, 1, 255); g.stencilOp(g.KEEP, g.KEEP, g.REPLACE); set(fill, x, y, w, h);
-        g.bindFramebuffer(g.FRAMEBUFFER, both); g.stencilFunc(g.EQUAL, 1, 255); g.stencilOp(g.KEEP, g.KEEP, g.ZERO); g.enable(g.BLEND); g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA); set(all[i % many], x, y, w, h, 0, 0, [chance(), chance(), chance(), .6 + chance() * .4]);
-    } g.disable(g.STENCIL_TEST); g.disable(g.BLEND); return t };
-const pixel = (x, y) => { const p = new Uint8Array(4); g.readPixels(x, y, 1, 1, g.RGBA, g.UNSIGNED_BYTE, p); return [...p] }, expect = (name, got, want) => got.every((v, i) => Math.abs(v - want[i]) <= 2) || wrong.push(`${name}: ${got}, not ${want}`);
-{   // what must come out: a shape by way of the stencil, and one of two colours switched off
-    const n = many, keep = seed; seed = 7; const t = target(W, W), u = target(W, W); g.bindFramebuffer(g.FRAMEBUFFER, both); g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, t, 0); g.viewport(0, 0, W, W); g.clearColor(1, 1, 1, 1); g.clear(g.COLOR_BUFFER_BIT | g.STENCIL_BUFFER_BIT);
-    g.bindFramebuffer(g.FRAMEBUFFER, only); g.drawBuffers([g.NONE]); g.enable(g.STENCIL_TEST); g.stencilFunc(g.ALWAYS, 1, 255); g.stencilOp(g.KEEP, g.KEEP, g.REPLACE); set(fill, 0, 0, 1, 1); g.bindFramebuffer(g.FRAMEBUFFER, both); g.stencilFunc(g.EQUAL, 1, 255); g.stencilOp(g.KEEP, g.KEEP, g.KEEP); set(all[0], 0, 0, 1, 1, 0, 0, [0, .4, .8, 1]); g.disable(g.STENCIL_TEST);
-    expect('inside the shape', pixel(100, 400), [0, 102, 204, 255]); expect('outside the shape', pixel(400, 100), [255, 255, 255, 255]);
-    const f = g.createFramebuffer(); g.bindFramebuffer(g.FRAMEBUFFER, f); g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, t, 0); g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT1, g.TEXTURE_2D, u, 0); g.drawBuffers([g.COLOR_ATTACHMENT0, g.COLOR_ATTACHMENT1]); g.clearColor(0, 0, 0, 0); g.clear(g.COLOR_BUFFER_BIT); g.drawBuffers([g.NONE, g.COLOR_ATTACHMENT1]); set(two, 0, 0, 1, 1);
-    g.readBuffer(g.COLOR_ATTACHMENT0); expect('the colour that is off', pixel(9, 9), [0, 0, 0, 0]); g.readBuffer(g.COLOR_ATTACHMENT1); expect('the other colour', pixel(9, 9), [0, 0, 255, 255]); g.drawBuffers([g.COLOR_ATTACHMENT0]); set(two, 0, 0, 1, 1); g.readBuffer(g.COLOR_ATTACHMENT0); expect('the first colour alone', pixel(9, 9), [255, 128, 0, 255]); seed = keep;
-}
-const across = 6; for (let i = 0; i < across * across; i++) tiles.push(paint(Math.ceil(shapes / across / across)));
-let mx = 0, my = 0, asked = 0, turns = 0, first = 0; const ask = () => asked ||= requestAnimationFrame(draw);
-function draw() {
-    asked = 0; g.bindFramebuffer(g.FRAMEBUFFER, null); g.viewport(0, 0, c.width, c.height); g.clearColor(.9, .9, .9, 1); g.clear(g.COLOR_BUFFER_BIT); const w = W / c.width, h = W / c.height;
-    tiles.forEach((t, i) => { const x = i % across * w * 1.02 + mx / c.width - w, y = (i / across | 0) * h * 1.02 + my / c.height - h; if (x > 1 || y > 1 || x < -w || y < -h) return; g.bindTexture(g.TEXTURE_2D, t); set(show, x, y, w, h) }); turns++;
-    if (!first) { g.finish(); first = performance.now() - began; const e = g.getError(); e && wrong.push('error ' + e); say.textContent = `${many} shaders ${compiled.toFixed(0)} ms, first picture after ${first.toFixed(0)} ms` + (wrong.length ? '; WRONG: ' + wrong.join('; ') : ''); tell() } if (q.has('turn')) { mx = 300 * Math.sin(turns / 40); my = 200 * Math.cos(turns / 40); ask() }
-}
-c.addEventListener('webglcontextlost', () => { wrong.push(`the context was lost after ${turns} pictures`); say.textContent += '; WRONG: ' + wrong.at(-1); tell() });
-addEventListener('wheel', e => { e.preventDefault(); mx -= e.deltaX; my += e.deltaY; ask() }, { passive: false }); ask();
-const tell = () => location.protocol.startsWith('http') && fetch('said', { method: 'POST', body: JSON.stringify({ page: location.search, t: performance.now(), turns, compiled, first, wrong }) }).catch(() => 0); setInterval(tell, 400);
+void main() { vec4 c = color; ${i & 1 ? "c.rgb = mix(c.rgb, turn(c.rgb, uv.x * K), .2);" : ""} ${i & 2 ? "for (int k = 0; k < 5; k++) c.rgb += texture(tile, uv + vec2(float(k) - 2., 0) * .002 * K).rgb * .001;" : ""}
+${i & 4 ? "float d = length(uv - .5); c.a *= 1. - smoothstep(.49, .5, d);" : ""} ${i & 8 ? "c.rgb = pow(max(c.rgb, 0.), vec3(1. + K * .01));" : ""} ${i & 16 ? "c.rgb = c.rgb * (1. - uv.y * .3) + uv.y * .3 * K * .1;" : ""} o = vec4(c.rgb * c.a, c.a) + K * 1e-6; }`;
+    const all = Array.from({ length: many }, (_, i) => start(vertex, kind(i))),
+        fill = start(
+            vertex,
+            `#version 300 es
+precision highp float; in vec2 uv; out vec4 unseen; void main() { unseen = vec4(uv, 0, 1); if (uv.x * uv.x > uv.y) discard; }`,
+        ),
+        show = start(
+            vertex,
+            `#version 300 es
+precision highp float; in vec2 uv; uniform sampler2D tile; out vec4 o; void main() { o = texture(tile, uv); }`,
+        ),
+        two = start(
+            vertex,
+            `#version 300 es
+precision highp float; in vec2 uv; layout(location = 0) out vec4 a; layout(location = 1) out vec4 b; void main() { a = vec4(1, .5, 0, 1); b = vec4(0, 0, 1, 1); }`,
+        );
+    all.forEach((p, i) => ready(p, "paint " + i));
+    ready(fill, "the stencil");
+    ready(show, "the tile");
+    ready(two, "two colours");
+    const compiled = performance.now() - began;
+    const b = g.createBuffer();
+    g.bindBuffer(g.ARRAY_BUFFER, b);
+    g.bufferData(g.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), g.STATIC_DRAW);
+    g.enableVertexAttribArray(0);
+    g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
+    const set = (p, x, y, w, h, mx = 0, my = 0, color) => {
+        g.useProgram(p);
+        g.uniform4f(g.getUniformLocation(p, "place"), x, y, w, h);
+        g.uniform2f(g.getUniformLocation(p, "move"), mx, my);
+        color && g.uniform4fv(g.getUniformLocation(p, "color"), color);
+        g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
+    };
+    const target = (w, h) => {
+        const t = g.createTexture();
+        g.bindTexture(g.TEXTURE_2D, t);
+        g.texStorage2D(g.TEXTURE_2D, 1, g.RGBA8, w, h);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR);
+        return t;
+    };
+    const W = 512,
+        stencil = g.createRenderbuffer(),
+        only = g.createFramebuffer(),
+        both = g.createFramebuffer();
+    g.bindRenderbuffer(g.RENDERBUFFER, stencil);
+    g.renderbufferStorage(g.RENDERBUFFER, g.DEPTH24_STENCIL8, W, W);
+    for (const f of [only, both]) {
+        g.bindFramebuffer(g.FRAMEBUFFER, f);
+        g.framebufferRenderbuffer(g.FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, stencil);
+    }
+    let seed = 7;
+    const chance = () => (seed = (seed * 16807) % 2147483647) / 2147483647,
+        tiles = [],
+        blank = target(4, 4);
+    g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, 4, 4, g.RGBA, g.UNSIGNED_BYTE, new Uint8Array(64).fill(200));
+    const paint = (n) => {
+        const t = target(W, W);
+        g.bindFramebuffer(g.FRAMEBUFFER, both);
+        g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, t, 0);
+        g.viewport(0, 0, W, W);
+        g.disable(g.STENCIL_TEST);
+        g.clearColor(1, 1, 1, 1);
+        g.clear(g.COLOR_BUFFER_BIT | g.STENCIL_BUFFER_BIT);
+        g.bindTexture(g.TEXTURE_2D, blank);
+        for (let i = 0; i < n; i++) {
+            const x = chance() * 0.85,
+                y = chance() * 0.85,
+                w = 0.05 + chance() * 0.2,
+                h = 0.05 + chance() * 0.2;
+            g.bindFramebuffer(g.FRAMEBUFFER, only);
+            g.drawBuffers([g.NONE]);
+            g.enable(g.STENCIL_TEST);
+            g.stencilFunc(g.ALWAYS, 1, 255);
+            g.stencilOp(g.KEEP, g.KEEP, g.REPLACE);
+            set(fill, x, y, w, h);
+            g.bindFramebuffer(g.FRAMEBUFFER, both);
+            g.stencilFunc(g.EQUAL, 1, 255);
+            g.stencilOp(g.KEEP, g.KEEP, g.ZERO);
+            g.enable(g.BLEND);
+            g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA);
+            set(all[i % many], x, y, w, h, 0, 0, [chance(), chance(), chance(), 0.6 + chance() * 0.4]);
+        }
+        g.disable(g.STENCIL_TEST);
+        g.disable(g.BLEND);
+        return t;
+    };
+    const pixel = (x, y) => {
+            const p = new Uint8Array(4);
+            g.readPixels(x, y, 1, 1, g.RGBA, g.UNSIGNED_BYTE, p);
+            return [...p];
+        },
+        expect = (name, got, want) =>
+            got.every((v, i) => Math.abs(v - want[i]) <= 2) || wrong.push(`${name}: ${got}, not ${want}`);
+    {
+        // what must come out: a shape by way of the stencil, and one of two colours switched off
+        const n = many,
+            keep = seed;
+        seed = 7;
+        const t = target(W, W),
+            u = target(W, W);
+        g.bindFramebuffer(g.FRAMEBUFFER, both);
+        g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, t, 0);
+        g.viewport(0, 0, W, W);
+        g.clearColor(1, 1, 1, 1);
+        g.clear(g.COLOR_BUFFER_BIT | g.STENCIL_BUFFER_BIT);
+        g.bindFramebuffer(g.FRAMEBUFFER, only);
+        g.drawBuffers([g.NONE]);
+        g.enable(g.STENCIL_TEST);
+        g.stencilFunc(g.ALWAYS, 1, 255);
+        g.stencilOp(g.KEEP, g.KEEP, g.REPLACE);
+        set(fill, 0, 0, 1, 1);
+        g.bindFramebuffer(g.FRAMEBUFFER, both);
+        g.stencilFunc(g.EQUAL, 1, 255);
+        g.stencilOp(g.KEEP, g.KEEP, g.KEEP);
+        set(all[0], 0, 0, 1, 1, 0, 0, [0, 0.4, 0.8, 1]);
+        g.disable(g.STENCIL_TEST);
+        expect("inside the shape", pixel(100, 400), [0, 102, 204, 255]);
+        expect("outside the shape", pixel(400, 100), [255, 255, 255, 255]);
+        const f = g.createFramebuffer();
+        g.bindFramebuffer(g.FRAMEBUFFER, f);
+        g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, t, 0);
+        g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT1, g.TEXTURE_2D, u, 0);
+        g.drawBuffers([g.COLOR_ATTACHMENT0, g.COLOR_ATTACHMENT1]);
+        g.clearColor(0, 0, 0, 0);
+        g.clear(g.COLOR_BUFFER_BIT);
+        g.drawBuffers([g.NONE, g.COLOR_ATTACHMENT1]);
+        set(two, 0, 0, 1, 1);
+        g.readBuffer(g.COLOR_ATTACHMENT0);
+        expect("the colour that is off", pixel(9, 9), [0, 0, 0, 0]);
+        g.readBuffer(g.COLOR_ATTACHMENT1);
+        expect("the other colour", pixel(9, 9), [0, 0, 255, 255]);
+        g.drawBuffers([g.COLOR_ATTACHMENT0]);
+        set(two, 0, 0, 1, 1);
+        g.readBuffer(g.COLOR_ATTACHMENT0);
+        expect("the first colour alone", pixel(9, 9), [255, 128, 0, 255]);
+        seed = keep;
+    }
+    const across = 6;
+    for (let i = 0; i < across * across; i++) tiles.push(paint(Math.ceil(shapes / across / across)));
+    let mx = 0,
+        my = 0,
+        asked = 0,
+        turns = 0,
+        first = 0;
+    const ask = () => (asked ||= requestAnimationFrame(draw));
+    function draw() {
+        asked = 0;
+        g.bindFramebuffer(g.FRAMEBUFFER, null);
+        g.viewport(0, 0, c.width, c.height);
+        g.clearColor(0.9, 0.9, 0.9, 1);
+        g.clear(g.COLOR_BUFFER_BIT);
+        const w = W / c.width,
+            h = W / c.height;
+        tiles.forEach((t, i) => {
+            const x = (i % across) * w * 1.02 + mx / c.width - w,
+                y = ((i / across) | 0) * h * 1.02 + my / c.height - h;
+            if (x > 1 || y > 1 || x < -w || y < -h) return;
+            g.bindTexture(g.TEXTURE_2D, t);
+            set(show, x, y, w, h);
+        });
+        turns++;
+        if (!first) {
+            g.finish();
+            first = performance.now() - began;
+            const e = g.getError();
+            e && wrong.push("error " + e);
+            say.textContent =
+                `${many} shaders ${compiled.toFixed(0)} ms, first picture after ${first.toFixed(0)} ms` +
+                (wrong.length ? "; WRONG: " + wrong.join("; ") : "");
+            tell();
+        }
+        if (q.has("turn")) {
+            mx = 300 * Math.sin(turns / 40);
+            my = 200 * Math.cos(turns / 40);
+            ask();
+        }
+    }
+    c.addEventListener("webglcontextlost", () => {
+        wrong.push(`the context was lost after ${turns} pictures`);
+        say.textContent += "; WRONG: " + wrong.at(-1);
+        tell();
+    });
+    addEventListener(
+        "wheel",
+        (e) => {
+            e.preventDefault();
+            mx -= e.deltaX;
+            my += e.deltaY;
+            ask();
+        },
+        { passive: false },
+    );
+    ask();
+    const tell = () =>
+        location.protocol.startsWith("http") &&
+        fetch("said", {
+            method: "POST",
+            body: JSON.stringify({ page: location.search, t: performance.now(), turns, compiled, first, wrong }),
+        }).catch(() => 0);
+    setInterval(tell, 400);
 </script>

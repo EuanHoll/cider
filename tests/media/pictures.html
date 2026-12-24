@@ -1,16 +1,64 @@
-<!doctype html><meta charset=utf-8><title>Pictures</title><link rel=icon href=icon.ico>
-<style>body{font:11px sans-serif;margin:6px;background:#dde}figure{display:inline-block;margin:3px;text-align:center}img{display:block;width:104px;height:78px;background:repeating-conic-gradient(#bbb 0 25%,#eee 0 50%) 0 0/16px 16px}.bad{color:#c00;font-weight:bold}</style>
-<div id=o></div><pre id=r></pre>
+<!doctype html><meta charset="utf-8" /><title>Pictures</title><link rel="icon" href="icon.ico" />
+<style>
+    body {
+        font: 11px sans-serif;
+        margin: 6px;
+        background: #dde;
+    }
+    figure {
+        display: inline-block;
+        margin: 3px;
+        text-align: center;
+    }
+    img {
+        display: block;
+        width: 104px;
+        height: 78px;
+        background: repeating-conic-gradient(#bbb 0 25%, #eee 0 50%) 0 0/16px 16px;
+    }
+    .bad {
+        color: #c00;
+        font-weight: bold;
+    }
+</style>
+<div id="o"></div>
+<pre id="r"></pre>
 <script>
-// name: natural size
-const list = `lossy.webp lossless.webp alpha.webp anim.webp still.avif alpha.avif deep.avif turned.avif:120x160 anim.avif baseline.jpg progressive.jpg gray.jpg cmyk.jpg exif3.jpg exif6.jpg exif8.jpg
-base.png alpha.png palette.png interlaced.png deep.png graypng.png anim.png still.gif interlaced.gif anim.gif over.gif bmp24.bmp bmp8.bmp bmp1.bmp bmp32.bmp icon.ico:32x32 icon4.ico:16x16 big.ico:256x256 base.tiff plain.svg`.split(/\s+/)
-let left = list.length, bad = []
-for (const entry of list) {
-  const [name, size = '160x120'] = entry.split(':'), f = document.createElement('figure'), i = new Image, c = document.createElement('figcaption')
-  i.src = name; c.textContent = name; f.append(i, c); o.append(f)
-  const done = ok => { const got = `${i.naturalWidth}x${i.naturalHeight}`; if (!ok || got != size) { c.className = 'bad'; bad.push(name + ' ' + (ok ? got : 'failed')) } if (!--left) { r.textContent = bad.length ? 'WRONG: ' + bad.join(', ') : 'all sizes right'; document.title = bad.length ? 'FAIL ' + bad.length : 'PASS' } }
-  i.onload = () => done(true); i.onerror = () => done(false)
-}
-const wait = setInterval(() => { if (!left) { clearInterval(wait); fetch("report", { method: "POST", body: r.textContent }) } }, 200)
+    // name: natural size
+    const list =
+        `lossy.webp lossless.webp alpha.webp anim.webp still.avif alpha.avif deep.avif turned.avif:120x160 anim.avif baseline.jpg progressive.jpg gray.jpg cmyk.jpg exif3.jpg exif6.jpg exif8.jpg
+base.png alpha.png palette.png interlaced.png deep.png graypng.png anim.png still.gif interlaced.gif anim.gif over.gif bmp24.bmp bmp8.bmp bmp1.bmp bmp32.bmp icon.ico:32x32 icon4.ico:16x16 big.ico:256x256 base.tiff plain.svg`.split(
+            /\s+/,
+        );
+    let left = list.length,
+        bad = [];
+    for (const entry of list) {
+        const [name, size = "160x120"] = entry.split(":"),
+            f = document.createElement("figure"),
+            i = new Image(),
+            c = document.createElement("figcaption");
+        i.src = name;
+        c.textContent = name;
+        f.append(i, c);
+        o.append(f);
+        const done = (ok) => {
+            const got = `${i.naturalWidth}x${i.naturalHeight}`;
+            if (!ok || got != size) {
+                c.className = "bad";
+                bad.push(name + " " + (ok ? got : "failed"));
+            }
+            if (!--left) {
+                r.textContent = bad.length ? "WRONG: " + bad.join(", ") : "all sizes right";
+                document.title = bad.length ? "FAIL " + bad.length : "PASS";
+            }
+        };
+        i.onload = () => done(true);
+        i.onerror = () => done(false);
+    }
+    const wait = setInterval(() => {
+        if (!left) {
+            clearInterval(wait);
+            fetch("report", { method: "POST", body: r.textContent });
+        }
+    }, 200);
 </script>

@@ -1,10 +1,65 @@
-<!doctype html><meta charset=utf-8><title>Scroll</title>
+<!doctype html><meta charset="utf-8" /><title>Scroll</title>
 <!-- A long page with much in it. The strip at the left has its own height in the colour of each line (smooth.py reads how far the page is from one pixel). -->
-<style>body{margin:0 40px 0 24px;font:15px/1.5 Georgia,serif;background:#fafafa}#ruler{position:absolute;left:0;top:0;width:8px}#ruler canvas{display:block}.card{border:1px solid #ccd;border-radius:10px;box-shadow:0 2px 8px #0003;margin:18px 0;padding:14px;background:#fff;display:flow-root}.card div{float:left;width:180px;height:120px;margin-right:14px;border-radius:8px}</style>
-<div id=ruler></div><div id=all></div>
+<style>
+    body {
+        margin: 0 40px 0 24px;
+        font:
+            15px/1.5 Georgia,
+            serif;
+        background: #fafafa;
+    }
+    #ruler {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 8px;
+    }
+    #ruler canvas {
+        display: block;
+    }
+    .card {
+        border: 1px solid #ccd;
+        border-radius: 10px;
+        box-shadow: 0 2px 8px #0003;
+        margin: 18px 0;
+        padding: 14px;
+        background: #fff;
+        display: flow-root;
+    }
+    .card div {
+        float: left;
+        width: 180px;
+        height: 120px;
+        margin-right: 14px;
+        border-radius: 8px;
+    }
+</style>
+<div id="ruler"></div>
+<div id="all"></div>
 <script>
-const words = 'The quick brown fox jumps over the lazy dog while seven wizards pack boxes with liquor jugs and nobody minds the noise of rain on the old tin roof'.split(' ')
-let h = ''; for (let i = 0; i < 160; i++) { let t = ''; for (let k = 0; k < 90; k++) t += words[(i * 7 + k * 5 + k * k) % words.length] + ' '; h += `<section class=card><div style="background:linear-gradient(${i * 40}deg,hsl(${i * 47},70%,60%),hsl(${i * 47 + 90},70%,40%))"></div><h3>Part ${i}</h3><p>${t}</p></section>` }
-all.innerHTML = h; const H = document.documentElement.scrollHeight
-for (let y = 0; y < H; y += 1000) { const c = document.createElement('canvas'), n = Math.min(1000, H - y); c.width = 8; c.height = n; const x = c.getContext('2d'); for (let i = 0; i < n; i++) { const v = y + i + 0x400000; x.fillStyle = `rgb(${v >> 16 & 255},${v >> 8 & 255},${v & 255})`; x.fillRect(0, i, 8, 1) } ruler.append(c) }
+    const words =
+        "The quick brown fox jumps over the lazy dog while seven wizards pack boxes with liquor jugs and nobody minds the noise of rain on the old tin roof".split(
+            " ",
+        );
+    let h = "";
+    for (let i = 0; i < 160; i++) {
+        let t = "";
+        for (let k = 0; k < 90; k++) t += words[(i * 7 + k * 5 + k * k) % words.length] + " ";
+        h += `<section class=card><div style="background:linear-gradient(${i * 40}deg,hsl(${i * 47},70%,60%),hsl(${i * 47 + 90},70%,40%))"></div><h3>Part ${i}</h3><p>${t}</p></section>`;
+    }
+    all.innerHTML = h;
+    const H = document.documentElement.scrollHeight;
+    for (let y = 0; y < H; y += 1000) {
+        const c = document.createElement("canvas"),
+            n = Math.min(1000, H - y);
+        c.width = 8;
+        c.height = n;
+        const x = c.getContext("2d");
+        for (let i = 0; i < n; i++) {
+            const v = y + i + 0x400000;
+            x.fillStyle = `rgb(${(v >> 16) & 255},${(v >> 8) & 255},${v & 255})`;
+            x.fillRect(0, i, 8, 1);
+        }
+        ruler.append(c);
+    }
 </script>

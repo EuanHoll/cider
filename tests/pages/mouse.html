@@ -1,5 +1,53 @@
-<!doctype html><meta charset=utf-8><title>Mouse</title><style>body{font:16px Helvetica;margin:20px}pre{font:12px Menlo;user-select:none}</style>
-<p id=t>Plain paragraph with several words to select, and a few more of them.</p><pre id=o></pre>
-<script>let l=[],n=0;function say(s){l.push(s);o.textContent=l.slice(-34).join('\n')}
-for(const k of['mousedown','mousemove','mouseup','click','dblclick','selectstart','dragstart','pointerdown','pointercancel','contextmenu'])addEventListener(k,e=>say(++n+' '+k+' '+(e.clientX??'')+','+(e.clientY??'')+' buttons '+e.buttons+' detail '+e.detail+' t '+Math.round(e.timeStamp)));
-document.onselectionchange=()=>say('   selected ['+getSelection()+']'); onfocus=()=>say('focus');onblur=()=>say('blur')</script>
+<!doctype html><meta charset="utf-8" /><title>Mouse</title
+><style>
+    body {
+        font: 16px Helvetica;
+        margin: 20px;
+    }
+    pre {
+        font: 12px Menlo;
+        user-select: none;
+    }
+</style>
+<p id="t">Plain paragraph with several words to select, and a few more of them.</p>
+<pre id="o"></pre>
+<script>
+    let l = [],
+        n = 0;
+    function say(s) {
+        l.push(s);
+        o.textContent = l.slice(-34).join("\n");
+    }
+    for (const k of [
+        "mousedown",
+        "mousemove",
+        "mouseup",
+        "click",
+        "dblclick",
+        "selectstart",
+        "dragstart",
+        "pointerdown",
+        "pointercancel",
+        "contextmenu",
+    ])
+        addEventListener(k, (e) =>
+            say(
+                ++n +
+                    " " +
+                    k +
+                    " " +
+                    (e.clientX ?? "") +
+                    "," +
+                    (e.clientY ?? "") +
+                    " buttons " +
+                    e.buttons +
+                    " detail " +
+                    e.detail +
+                    " t " +
+                    Math.round(e.timeStamp),
+            ),
+        );
+    document.onselectionchange = () => say("   selected [" + getSelection() + "]");
+    onfocus = () => say("focus");
+    onblur = () => say("blur");
+</script>

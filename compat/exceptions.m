@@ -11,7 +11,8 @@ static id SOWLogException(id e) {
     static int count;
     if (count++ < 40) {
         void *f[24];
-        fprintf(stderr, "[throw] %s: %s\n", object_getClassName(e), [e respondsToSelector:@selector(reason)] ? [[e reason] UTF8String] : "?");
+        fprintf(stderr, "[throw] %s: %s\n", object_getClassName(e),
+                [e respondsToSelector:@selector(reason)] ? [[e reason] UTF8String] : "?");
         backtrace_symbols_fd(f, backtrace(f, 24), 2);
     }
     return gNext ? gNext(e) : e;

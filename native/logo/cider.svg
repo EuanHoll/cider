@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a7d54"/><stop offset="1" stop-color="#12382c"/></linearGradient>
+    <linearGradient id="cider" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f7dc7a"/><stop offset=".5" stop-color="#e3ae35"/><stop offset="1" stop-color="#b87614"/></linearGradient>
+    <radialGradient id="skin" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#f2604a"/><stop offset=".5" stop-color="#cf2a2a"/><stop offset="1" stop-color="#8a1220"/></radialGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#ground)"/>
+  <!-- a stemmed glass -->
+  <path d="M58 40 L158 40 C166 96 158 150 108 154 C58 150 50 96 58 40 Z" fill="#ffffff" fill-opacity=".2"/>
+  <path d="M57 72 C80 66 92 78 112 74 C132 70 146 70 159 73 C160 116 146 146 108 148 C70 146 56 116 57 72 Z" fill="url(#cider)"/>
+  <g fill="#fffbe6" fill-opacity=".85"><circle cx="102" cy="130" r="4"/><circle cx="120" cy="112" r="5"/><circle cx="97" cy="98" r="4.500"/><circle cx="126" cy="90" r="3.500"/><circle cx="108" cy="84" r="3"/></g>
+  <path d="M58 40 L158 40 C166 96 158 150 108 154 C58 150 50 96 58 40 Z" fill="none" stroke="#ffffff" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M108 154 L108 212 M72 215 L144 215" stroke="#ffffff" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <path d="M70 58 C67 90 71 112 82 126" stroke="#ffffff" stroke-opacity=".6" stroke-width="6" stroke-linecap="round" fill="none"/>
+  <!-- the apple beside it -->
+  <path d="M177 140 C176 126 181 115 191 108" stroke="#6b4423" stroke-width="7" stroke-linecap="round" fill="none"/>
+  <path d="M177 141 C163 128 128 131 127 169 C126 199 147 223 162 222 C169 222 171 219 177 219 C183 219 186 222 193 222 C209 223 229 199 228 169 C227 131 191 128 177 141 Z" fill="url(#skin)" stroke="#17402f" stroke-width="5"/>
+  <path d="M164 141 C170 149 184 149 190 141" stroke="#6d0f1a" stroke-opacity=".7" stroke-width="5" stroke-linecap="round" fill="none"/>
+  <ellipse cx="150" cy="164" rx="8" ry="15" transform="rotate(22 150 164)" fill="#ffffff" fill-opacity=".5"/>
+</svg>

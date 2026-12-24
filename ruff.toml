@@ -1,0 +1,12 @@
+# Python, with ruff: ruff format; ruff check
+line-length = 120
+extend-exclude = ["native/build", "native/root"]
+
+[format]
+quote-style = "preserve"
+
+[lint]
+select = ["E4", "E7", "F"]
+# E402: the tests set paths and arguments up before they import each other
+# E741: l is a line or a list here
+ignore = ["E402", "E741"]

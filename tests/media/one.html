@@ -1,14 +1,96 @@
-<!doctype html><meta charset=utf-8><title>One</title><style>body{font:11px sans-serif;margin:6px}video{width:480px;height:270px;background:#444}</style>
-<div id=here></div><pre id=log></pre><script src=report.js></script>
+<!doctype html><meta charset="utf-8" /><title>One</title
+><style>
+    body {
+        font: 11px sans-serif;
+        margin: 6px;
+    }
+    video {
+        width: 480px;
+        height: 270px;
+        background: #444;
+    }
+</style>
+<div id="here"></div>
+<pre id="log"></pre>
+<script src="report.js"></script>
 <script>
-// play-vp9.webm: plays one file and tells every step of it.
-const f = location.pathname.slice(6), v = document.createElement(/mp3|m4a|wav/.test(f) ? 'audio' : 'video')
-v.muted = !location.hash.includes('sound'); v.autoplay = true; v.playsInline = true; v.controls = location.hash.includes('controls')
-for (const e of ['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'play', 'playing', 'waiting', 'stalled', 'seeking', 'seeked', 'ended', 'pause', 'resize'])
-  v.addEventListener(e, () => say(f + ' ' + e + ' t=' + v.currentTime.toFixed(2) + ' ready=' + v.readyState + (e == 'loadedmetadata' ? ' ' + v.videoWidth + 'x' + v.videoHeight + ' ' + v.duration.toFixed(2) + 's' : '')))
-v.onerror = () => say(f + ' ERROR ' + v.error.code + ' ' + v.error.message)
-v.src = f; here.append(v); v.play().catch(e => say('play: ' + e))
-for (const s of [2, 4, 8]) setTimeout(() => say(f + ' after ' + s + 's: t=' + v.currentTime.toFixed(2) + ' paused=' + v.paused + ' ready=' + v.readyState + ' net=' + v.networkState), s * 1000)
-setTimeout(() => { try { const c = document.createElement('canvas'); c.width = c.height = 4; c.getContext('2d').drawImage(v, 0, 0, 4, 4); say('drawn: ' + [...c.getContext('2d').getImageData(1, 1, 1, 1).data]); const b = document.createElement('canvas'); b.width = v.videoWidth / 2; b.height = v.videoHeight / 2; b.getContext('2d').drawImage(v, 0, 0, b.width, b.height); here.append(b) } catch (e) { say('draw: ' + e) } }, 5000)
-setTimeout(() => { const q = v.getVideoPlaybackQuality?.(); say('frames ' + q?.totalVideoFrames + ' dropped ' + q?.droppedVideoFrames); say('DONE') }, 8200)
+    // play-vp9.webm: plays one file and tells every step of it.
+    const f = location.pathname.slice(6),
+        v = document.createElement(/mp3|m4a|wav/.test(f) ? "audio" : "video");
+    v.muted = !location.hash.includes("sound");
+    v.autoplay = true;
+    v.playsInline = true;
+    v.controls = location.hash.includes("controls");
+    for (const e of [
+        "loadstart",
+        "loadedmetadata",
+        "loadeddata",
+        "canplay",
+        "canplaythrough",
+        "play",
+        "playing",
+        "waiting",
+        "stalled",
+        "seeking",
+        "seeked",
+        "ended",
+        "pause",
+        "resize",
+    ])
+        v.addEventListener(e, () =>
+            say(
+                f +
+                    " " +
+                    e +
+                    " t=" +
+                    v.currentTime.toFixed(2) +
+                    " ready=" +
+                    v.readyState +
+                    (e == "loadedmetadata"
+                        ? " " + v.videoWidth + "x" + v.videoHeight + " " + v.duration.toFixed(2) + "s"
+                        : ""),
+            ),
+        );
+    v.onerror = () => say(f + " ERROR " + v.error.code + " " + v.error.message);
+    v.src = f;
+    here.append(v);
+    v.play().catch((e) => say("play: " + e));
+    for (const s of [2, 4, 8])
+        setTimeout(
+            () =>
+                say(
+                    f +
+                        " after " +
+                        s +
+                        "s: t=" +
+                        v.currentTime.toFixed(2) +
+                        " paused=" +
+                        v.paused +
+                        " ready=" +
+                        v.readyState +
+                        " net=" +
+                        v.networkState,
+                ),
+            s * 1000,
+        );
+    setTimeout(() => {
+        try {
+            const c = document.createElement("canvas");
+            c.width = c.height = 4;
+            c.getContext("2d").drawImage(v, 0, 0, 4, 4);
+            say("drawn: " + [...c.getContext("2d").getImageData(1, 1, 1, 1).data]);
+            const b = document.createElement("canvas");
+            b.width = v.videoWidth / 2;
+            b.height = v.videoHeight / 2;
+            b.getContext("2d").drawImage(v, 0, 0, b.width, b.height);
+            here.append(b);
+        } catch (e) {
+            say("draw: " + e);
+        }
+    }, 5000);
+    setTimeout(() => {
+        const q = v.getVideoPlaybackQuality?.();
+        say("frames " + q?.totalVideoFrames + " dropped " + q?.droppedVideoFrames);
+        say("DONE");
+    }, 8200);
 </script>

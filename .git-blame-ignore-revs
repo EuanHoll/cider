@@ -1,0 +1,11 @@
+# Commits that changed only the layout of the code: git config blame.ignoreRevsFile .git-blame-ignore-revs
+# Format C, C++ and Objective-C with clang-format
+0112722958458e8a1db8fc87d973cca6e8349cb5
+# Braces around bodies of more than one line; assignments joined by commas become statements
+f931612370f81c25ce6a319fbd2a631e0c9b1a33
+# Format Python with ruff
+0c2d03c4bf29714ee2665913c36e8fba1294284d
+# Format the shell scripts: one command on a line
+45489f3cb44295ae83ee69184cf8fc3330964c52
+# Format JavaScript, CSS, the tests' pages and the C# test program
+f14769f4844c4eec4ce60229e2175e4bdf3e234b

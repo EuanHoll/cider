@@ -1,6 +1,11 @@
-"""Write compat/moresymbols.inc: Tabler icons (MIT) for the system symbols that Safari uses and the set of tools/symbols.py lacks.
-usage: moresymbols.py <folder of the @tabler/icons package>"""
-import os, re, sys
+"""Write compat/moresymbols.inc: Tabler icons (MIT) for the system symbols that Safari uses and the set of
+tools/symbols.py lacks. usage: moresymbols.py <folder of the @tabler/icons package>
+"""
+
+import os
+import re
+import sys
+
 # symbol: icon, "+" for the filled one
 MAP = """appearance.darkmode.inverse contrast; PrivacyReportShield shield-half; apple.page.menu file-text; apple.page.menu.badge.sparkles file-text; appstore building-store; arrow.down.document file-download; arrow.forward.square square-arrow-right
 arrow.trianglehead.2.clockwise.rotate.90.circle refresh; bluetooth.circle.fill bluetooth; checkmark.rectangle.stack.fill square-check
@@ -23,12 +28,27 @@ text.page.badge.sparkles file-star; text.page.fill +file-text; text.page.slash f
 x.circle circle-x"""
 icons, out, seen = os.path.join(sys.argv[1], 'icons'), [], set()
 for pair in re.split(r'[;\n]\s*', MAP):
-    name, icon = pair.split(); filled = icon[0] == '+'; assert name not in seen, name; seen.add(name)
+    name, icon = pair.split()
+    filled = icon[0] == '+'
+    assert name not in seen, name
+    seen.add(name)
     f = os.path.join(icons, 'filled' if filled else 'outline', icon.lstrip('+') + '.svg')
-    if filled and not os.path.exists(f): filled, f = False, os.path.join(icons, 'outline', icon[1:] + '.svg')
-    if not os.path.exists(f): print('no icon', icon); continue
+    if filled and not os.path.exists(f):
+        filled, f = False, os.path.join(icons, 'outline', icon[1:] + '.svg')
+    if not os.path.exists(f):
+        print('no icon', icon)
+        continue
     d = re.findall(r'<path d="([^"]+)"', open(f).read())
     out.append('{ "%s", %d, "%s" },' % (name, filled, ' '.join(d)))
-open(os.path.join(os.path.dirname(__file__), '..', 'compat', 'moresymbols.inc'), 'w', newline='\n', encoding='utf8').write(
-    '// Made by tools/moresymbols.py: symbol, filled or lines, path. The drawings are Tabler icons (https://tabler.io/icons):\n//\n' + ''.join(('// ' + l).rstrip() + '\n' for l in open(os.path.join(sys.argv[1], 'LICENSE'), encoding='utf8').read().strip().split('\n')) + '\n'.join(out) + '\n')
+open(
+    os.path.join(os.path.dirname(__file__), '..', 'compat', 'moresymbols.inc'), 'w', newline='\n', encoding='utf8'
+).write(
+    '// Made by tools/moresymbols.py: symbol, filled or lines, path. The drawings are Tabler icons (https://tabler.io/icons):\n//\n'
+    + ''.join(
+        ('// ' + l).rstrip() + '\n'
+        for l in open(os.path.join(sys.argv[1], 'LICENSE'), encoding='utf8').read().strip().split('\n')
+    )
+    + '\n'.join(out)
+    + '\n'
+)
 print(len(out), 'symbols')

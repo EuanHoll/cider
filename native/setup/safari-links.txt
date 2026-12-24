@@ -1,3 +1,5 @@
-# Where Apple has the images that a package can be made for: SHA-256, address on Apple's server. pack-mac.sh puts the address into made-for.txt
-# and the first page of the setup program links to it, because Apple's own page only shows the newest release. A new image needs a new line here.
-05753d5f23bacf2d81dfb9383907f99422b4672f17ee8e0a1345eb2e5188d452 https://secure-appldnld.apple.com/STP/142-81607-20261217-96e01198-321a-4189-b3fe-d0cac937b433/SafariTechnologyPreview.dmg
+# Where the images are that a package can be made for: SHA-256, address on Apple's server, the Internet Archive's copy of Apple's update package
+# (the same files of Safari, in a web archive that the setup program can read), and the image itself in the Wayback Machine, which is slow.
+# pack-mac.sh puts the addresses into made-for.txt and the first page of the setup program links to them: Apple's own page only shows the newest
+# release, and Apple deletes old ones after some weeks. A new image needs a new line here.
+05753d5f23bacf2d81dfb9383907f99422b4672f17ee8e0a1345eb2e5188d452 https://secure-appldnld.apple.com/STP/142-81607-20261217-96e01198-321a-4189-b3fe-d0cac937b433/SafariTechnologyPreview.dmg https://archive.org/download/sucatalog_142-81606/SafariAuto-20261218005246-00000.warc.gz https://web.archive.org/web/20261218030003id_/https://secure-appldnld.apple.com/STP/142-81607-20261217-96e01198-321a-4189-b3fe-d0cac937b433/SafariTechnologyPreview.dmg

@@ -1,35 +1,251 @@
-<!doctype html><meta charset=utf-8><title>Stream</title>
+<!doctype html><meta charset="utf-8" /><title>Stream</title>
 <!-- A live channel as the large sites have it: nothing but boxes that scroll, in one a film (from pieces) with its controls over it and cards of others below, in the other a chat with a new
      line several times a second, moving pictures in the lines, old lines taken away. ?chat=LINES a second, ?still: its pictures do not move, ?film=NAME or none. It tells smooth.py twice a second how it goes. -->
 <style>
-html,body{margin:0;height:100%;overflow:hidden;background:#0e0e10;color:#efeff1;font:14px/20px Arial}#m{position:absolute;left:0;top:0;width:4px;height:4px;background:#f0f;z-index:9}
-#all{display:flex;height:100%}#main{flex:1;overflow:auto}#side{width:340px;display:flex;flex-direction:column;border-left:1px solid #333}#chat{flex:1;overflow:auto}
-#player{position:relative;height:calc(100vh - 230px);background:#000}video{width:100%;height:100%;display:block}.bar{position:absolute;left:0;right:0;padding:14px;height:60px;box-sizing:border-box}
-#up{top:0;background:linear-gradient(#000b,#0000)}#low{bottom:0;background:linear-gradient(#0000,#000b)}.live{background:#eb0400;border-radius:4px;padding:2px 6px;font-weight:bold}
-#cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;padding:12px}.card{position:relative;background:#9147ff}.in{position:relative;background:#18181b;transition:transform .1s}.card:hover .in{transform:translate(6px,-6px)}
-.card img{width:100%;aspect-ratio:16/9;display:block}.card .live{position:absolute;left:10px;top:10px}.card p{margin:0;padding:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.line{padding:5px 20px;overflow-wrap:anywhere}.line:hover{background:#fff2}.line b{font-weight:700}.line img{height:28px;margin:-5px 0;vertical-align:middle}.line .badge{height:18px;width:18px;border-radius:3px;margin-right:4px}
-#say{margin:10px;height:40px;background:#18181b;color:#fff;border:1px solid #666;border-radius:4px;font:16px Arial;padding:8px;caret-color:transparent;resize:none}#hit{margin:0 10px 10px;height:32px;border:0;border-radius:4px;background:#9147ff}#hit.on{background:#00c060}
-</style><div id=m></div><div id=all><div id=main><div id=player><div class=bar id=up><span class=live>LIVE</span></div><div class=bar id=low>Pause &nbsp; Sound &nbsp; Settings</div></div><div id=cards></div></div>
-<div id=side><div id=chat></div><textarea id=say></textarea><button id=hit></button></div></div>
+    html,
+    body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #0e0e10;
+        color: #efeff1;
+        font: 14px/20px Arial;
+    }
+    #m {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 4px;
+        height: 4px;
+        background: #f0f;
+        z-index: 9;
+    }
+    #all {
+        display: flex;
+        height: 100%;
+    }
+    #main {
+        flex: 1;
+        overflow: auto;
+    }
+    #side {
+        width: 340px;
+        display: flex;
+        flex-direction: column;
+        border-left: 1px solid #333;
+    }
+    #chat {
+        flex: 1;
+        overflow: auto;
+    }
+    #player {
+        position: relative;
+        height: calc(100vh - 230px);
+        background: #000;
+    }
+    video {
+        width: 100%;
+        height: 100%;
+        display: block;
+    }
+    .bar {
+        position: absolute;
+        left: 0;
+        right: 0;
+        padding: 14px;
+        height: 60px;
+        box-sizing: border-box;
+    }
+    #up {
+        top: 0;
+        background: linear-gradient(#000b, #0000);
+    }
+    #low {
+        bottom: 0;
+        background: linear-gradient(#0000, #000b);
+    }
+    .live {
+        background: #eb0400;
+        border-radius: 4px;
+        padding: 2px 6px;
+        font-weight: bold;
+    }
+    #cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+        gap: 12px;
+        padding: 12px;
+    }
+    .card {
+        position: relative;
+        background: #9147ff;
+    }
+    .in {
+        position: relative;
+        background: #18181b;
+        transition: transform 0.1s;
+    }
+    .card:hover .in {
+        transform: translate(6px, -6px);
+    }
+    .card img {
+        width: 100%;
+        aspect-ratio: 16/9;
+        display: block;
+    }
+    .card .live {
+        position: absolute;
+        left: 10px;
+        top: 10px;
+    }
+    .card p {
+        margin: 0;
+        padding: 8px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .line {
+        padding: 5px 20px;
+        overflow-wrap: anywhere;
+    }
+    .line:hover {
+        background: #fff2;
+    }
+    .line b {
+        font-weight: 700;
+    }
+    .line img {
+        height: 28px;
+        margin: -5px 0;
+        vertical-align: middle;
+    }
+    .line .badge {
+        height: 18px;
+        width: 18px;
+        border-radius: 3px;
+        margin-right: 4px;
+    }
+    #say {
+        margin: 10px;
+        height: 40px;
+        background: #18181b;
+        color: #fff;
+        border: 1px solid #666;
+        border-radius: 4px;
+        font: 16px Arial;
+        padding: 8px;
+        caret-color: transparent;
+        resize: none;
+    }
+    #hit {
+        margin: 0 10px 10px;
+        height: 32px;
+        border: 0;
+        border-radius: 4px;
+        background: #9147ff;
+    }
+    #hit.on {
+        background: #00c060;
+    }
+</style>
+<div id="m"></div>
+<div id="all">
+    <div id="main">
+        <div id="player">
+            <div class="bar" id="up"><span class="live">LIVE</span></div>
+            <div class="bar" id="low">Pause &nbsp; Sound &nbsp; Settings</div>
+        </div>
+        <div id="cards"></div>
+    </div>
+    <div id="side">
+        <div id="chat"></div>
+        <textarea id="say"></textarea><button id="hit"></button>
+    </div>
+</div>
 <script>
-const o = new URLSearchParams(location.search), $ = i => document.getElementById(i), film = o.get('film') || 'film1080', rate = +(o.get('chat') || 8), words = 'the stream is so good today and that was a very close one again what happened to his team they never wait for anyone lol nice play'.split(' ')
-let seed = 1; const next = n => (seed = seed * 48271 % 2147483647) % n            // the same page every time
-for (let i = 1; i <= 48; i++) $('cards').insertAdjacentHTML('beforeend', `<div class=card><div class=in><img src=picture-${i}-440x248.jpg><span class=live>LIVE</span><p>A stream with number ${i} and a name that is too long for its card<p>Somebody ${i}</div></div>`)
-const chat = $('chat'); let lines = 0
-function line() {
-    const d = document.createElement('div'); d.className = 'line'; let s = ''
-    for (let i = 2 + next(14); i--;) s += next(6) ? words[next(words.length)] + ' ' : `<img src=emote-${next(24)}.${o.has('still') ? 'png' : next(3) ? 'gif' : 'webp'}> `
-    d.innerHTML = `<img class=badge src=picture-${100 + next(8)}-36x36.jpg><b style="color:hsl(${next(360)} 90% 70%)">Viewer${next(900)}</b>: ${s}`; chat.append(d); if (++lines > 150) chat.firstChild.remove(); chat.scrollTop = chat.scrollHeight
-}
-for (let i = 0; i < 40; i++) line(); if (rate) setInterval(line, 1000 / rate)
-const v = document.createElement('video'); v.muted = v.playsInline = true
-if (film != 'none') { $('player').prepend(v); (async () => {
-    const m = new MediaSource; v.src = URL.createObjectURL(m); await new Promise(d => m.onsourceopen = d); const b = m.addSourceBuffer(`video/mp4; codecs="avc1.64${film.includes('1080') ? '0032' : '0020'}"`), all = await (await fetch(film + '-frag.mp4')).arrayBuffer(); v.play()
-    for (let round = 0; round < 6; round++) { b.timestampOffset = round * 20; for (let i = 0; i < all.byteLength; i += 1 << 20) { while (b.buffered.length && b.buffered.end(0) - v.currentTime > 15) await new Promise(d => setTimeout(d, 200)); b.appendBuffer(all.slice(i, i + (1 << 20))); await new Promise(d => b.onupdateend = d) } }
-})() }
-$('hit').onclick = () => $('hit').classList.toggle('on')
-let last = performance.now(), stops = []; (function on() { const t = performance.now(); if (t - last > 50) stops.push(Math.round(t - last)); last = t; requestAnimationFrame(on) })()
-const place = e => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height] }
-setInterval(() => { const q = v.getVideoPlaybackQuality(); fetch('said', { method: 'POST', body: JSON.stringify({ t: v.currentTime, all: q.totalVideoFrames, lost: q.droppedVideoFrames, stops, top: $('main').scrollTop, cards: place($('cards')), card: place(document.querySelector('.card')), say: place($('say')), hit: place($('hit')) }) }) }, 500)
+    const o = new URLSearchParams(location.search),
+        $ = (i) => document.getElementById(i),
+        film = o.get("film") || "film1080",
+        rate = +(o.get("chat") || 8),
+        words =
+            "the stream is so good today and that was a very close one again what happened to his team they never wait for anyone lol nice play".split(
+                " ",
+            );
+    let seed = 1;
+    const next = (n) => (seed = (seed * 48271) % 2147483647) % n; // the same page every time
+    for (let i = 1; i <= 48; i++)
+        $("cards").insertAdjacentHTML(
+            "beforeend",
+            `<div class=card><div class=in><img src=picture-${i}-440x248.jpg><span class=live>LIVE</span><p>A stream with number ${i} and a name that is too long for its card<p>Somebody ${i}</div></div>`,
+        );
+    const chat = $("chat");
+    let lines = 0;
+    function line() {
+        const d = document.createElement("div");
+        d.className = "line";
+        let s = "";
+        for (let i = 2 + next(14); i--;)
+            s += next(6)
+                ? words[next(words.length)] + " "
+                : `<img src=emote-${next(24)}.${o.has("still") ? "png" : next(3) ? "gif" : "webp"}> `;
+        d.innerHTML = `<img class=badge src=picture-${100 + next(8)}-36x36.jpg><b style="color:hsl(${next(360)} 90% 70%)">Viewer${next(900)}</b>: ${s}`;
+        chat.append(d);
+        if (++lines > 150) chat.firstChild.remove();
+        chat.scrollTop = chat.scrollHeight;
+    }
+    for (let i = 0; i < 40; i++) line();
+    if (rate) setInterval(line, 1000 / rate);
+    const v = document.createElement("video");
+    v.muted = v.playsInline = true;
+    if (film != "none") {
+        $("player").prepend(v);
+        (async () => {
+            const m = new MediaSource();
+            v.src = URL.createObjectURL(m);
+            await new Promise((d) => (m.onsourceopen = d));
+            const b = m.addSourceBuffer(`video/mp4; codecs="avc1.64${film.includes("1080") ? "0032" : "0020"}"`),
+                all = await (await fetch(film + "-frag.mp4")).arrayBuffer();
+            v.play();
+            for (let round = 0; round < 6; round++) {
+                b.timestampOffset = round * 20;
+                for (let i = 0; i < all.byteLength; i += 1 << 20) {
+                    while (b.buffered.length && b.buffered.end(0) - v.currentTime > 15)
+                        await new Promise((d) => setTimeout(d, 200));
+                    b.appendBuffer(all.slice(i, i + (1 << 20)));
+                    await new Promise((d) => (b.onupdateend = d));
+                }
+            }
+        })();
+    }
+    $("hit").onclick = () => $("hit").classList.toggle("on");
+    let last = performance.now(),
+        stops = [];
+    (function on() {
+        const t = performance.now();
+        if (t - last > 50) stops.push(Math.round(t - last));
+        last = t;
+        requestAnimationFrame(on);
+    })();
+    const place = (e) => {
+        const r = e.getBoundingClientRect();
+        return [r.x, r.y, r.width, r.height];
+    };
+    setInterval(() => {
+        const q = v.getVideoPlaybackQuality();
+        fetch("said", {
+            method: "POST",
+            body: JSON.stringify({
+                t: v.currentTime,
+                all: q.totalVideoFrames,
+                lost: q.droppedVideoFrames,
+                stops,
+                top: $("main").scrollTop,
+                cards: place($("cards")),
+                card: place(document.querySelector(".card")),
+                say: place($("say")),
+                hit: place($("hit")),
+            }),
+        });
+    }, 500);
 </script>

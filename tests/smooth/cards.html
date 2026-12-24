@@ -1,53 +1,389 @@
-<!doctype html><meta charset=utf-8><title>Cards</title>
+<!doctype html><meta charset="utf-8" /><title>Cards</title>
 <!-- Rows of pictures as film sites have them, for native/tests/smooth.py: a card grows out of the title under the pointer, its button opens a large pop-up with
 the details. Built as such sites build them: a script sets the transform of a layer with round corners, a shadow, scaled pictures and text at each picture.
 Magenta marks the page's corner. The state is in the first eight points of the top line: grey nothing, green moving, blue there. -->
 <style>
-*{box-sizing:border-box}html{background:#141414;color:#fff;font:16px Helvetica,Arial,sans-serif}body{margin:0;overflow-x:hidden}
-#m{position:fixed;left:0;top:0;width:4px;height:4px;background:#f0f;z-index:9}#state{position:fixed;left:4px;top:0;width:8px;height:4px;background:#808080;z-index:9}
-header{position:fixed;top:0;left:0;right:0;height:80px;z-index:5;background:linear-gradient(#000c,#0000);padding:28px 60px}header span{margin-right:36px}
-main{padding:90px 60px}h2{font-size:24px;margin:34px 0 12px}.row{display:flex;gap:8px;white-space:nowrap}.row img{width:288px;height:162px;border-radius:8px;flex:none;object-fit:cover}
-.tag{position:relative}.tag i{position:absolute;bottom:0;left:50%;transform:translateX(-50%);background:#e50914;font:bold 13px Helvetica;padding:3px 8px;border-radius:2px 2px 0 0}
-#layer{position:absolute;top:0;left:0;z-index:3;will-change:scroll-position}
-.pop{position:absolute;will-change:transform;border-radius:6px;overflow:hidden;background:#181818}
-.mini{width:432px;height:416px}.mini .film img{position:absolute;inset:0;width:100%;height:100%}.mini .film{position:relative;height:244px}.mini .info{padding:16px}
-b.round{display:inline-block;width:38px;height:38px;border-radius:50%;border:2px solid #fff8;background:#2a2a2a99;margin-right:6px;vertical-align:top;will-change:background-color,color;position:relative}b.round.play{background:#fff}
-b.round svg{position:absolute;inset:8px}#more{position:absolute;right:10px}
-#dark{position:fixed;inset:0;background:#000;opacity:0;z-index:2;will-change:opacity;display:none}
-.big{width:886px;overflow:visible;background:none}.surface{border-radius:6px;overflow:hidden;background:#181818;box-shadow:rgba(0,0,0,.75) 0 3px 10px}
-.big .film{position:relative;height:499px;border-radius:6px 6px 0 0;overflow:hidden}.big .film>img{position:absolute;inset:0;width:100%;height:100%}.fade{position:absolute;inset:0;background:linear-gradient(0deg,#181818,#0000 50%)}
-.name{position:absolute;left:48px;bottom:60px;width:354px}.name img{width:354px;height:142px}.play{background:#fff;color:#000;border-radius:4px;display:inline-block;padding:9px 24px;margin-right:10px}
-.info{line-height:24px;color:#ddd}.big .info{padding:0 48px}.two{display:grid;grid-template-columns:2fr 1fr;gap:32px;font-size:14px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
-.film3{background:#2f2f2f;border-radius:4px;overflow:hidden;height:354px;position:relative}.film3 img{width:100%;height:140px;display:block}.film3 p{margin:12px;font-size:14px;color:#d2d2d2}.film3 em{position:absolute;top:8px;right:12px;font:bold 16px Helvetica;text-shadow:0 1px 3px #000}
-.line{height:96px;margin-top:-60px;position:relative;background:linear-gradient(to top,#181818 0,#1818187f 50%,#0000);border-bottom:2px solid #404040}
-</style><div id=m></div><div id=state></div><header><span><b>FILMS</b></span><span>Home</span><span>Series</span><span>Films</span><span>New &amp; Popular</span></header><main id=rows></main><div id=dark></div><div id=layer></div>
+    * {
+        box-sizing: border-box;
+    }
+    html {
+        background: #141414;
+        color: #fff;
+        font:
+            16px Helvetica,
+            Arial,
+            sans-serif;
+    }
+    body {
+        margin: 0;
+        overflow-x: hidden;
+    }
+    #m {
+        position: fixed;
+        left: 0;
+        top: 0;
+        width: 4px;
+        height: 4px;
+        background: #f0f;
+        z-index: 9;
+    }
+    #state {
+        position: fixed;
+        left: 4px;
+        top: 0;
+        width: 8px;
+        height: 4px;
+        background: #808080;
+        z-index: 9;
+    }
+    header {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 80px;
+        z-index: 5;
+        background: linear-gradient(#000c, #0000);
+        padding: 28px 60px;
+    }
+    header span {
+        margin-right: 36px;
+    }
+    main {
+        padding: 90px 60px;
+    }
+    h2 {
+        font-size: 24px;
+        margin: 34px 0 12px;
+    }
+    .row {
+        display: flex;
+        gap: 8px;
+        white-space: nowrap;
+    }
+    .row img {
+        width: 288px;
+        height: 162px;
+        border-radius: 8px;
+        flex: none;
+        object-fit: cover;
+    }
+    .tag {
+        position: relative;
+    }
+    .tag i {
+        position: absolute;
+        bottom: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        background: #e50914;
+        font: bold 13px Helvetica;
+        padding: 3px 8px;
+        border-radius: 2px 2px 0 0;
+    }
+    #layer {
+        position: absolute;
+        top: 0;
+        left: 0;
+        z-index: 3;
+        will-change: scroll-position;
+    }
+    .pop {
+        position: absolute;
+        will-change: transform;
+        border-radius: 6px;
+        overflow: hidden;
+        background: #181818;
+    }
+    .mini {
+        width: 432px;
+        height: 416px;
+    }
+    .mini .film img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+    }
+    .mini .film {
+        position: relative;
+        height: 244px;
+    }
+    .mini .info {
+        padding: 16px;
+    }
+    b.round {
+        display: inline-block;
+        width: 38px;
+        height: 38px;
+        border-radius: 50%;
+        border: 2px solid #fff8;
+        background: #2a2a2a99;
+        margin-right: 6px;
+        vertical-align: top;
+        will-change: background-color, color;
+        position: relative;
+    }
+    b.round.play {
+        background: #fff;
+    }
+    b.round svg {
+        position: absolute;
+        inset: 8px;
+    }
+    #more {
+        position: absolute;
+        right: 10px;
+    }
+    #dark {
+        position: fixed;
+        inset: 0;
+        background: #000;
+        opacity: 0;
+        z-index: 2;
+        will-change: opacity;
+        display: none;
+    }
+    .big {
+        width: 886px;
+        overflow: visible;
+        background: none;
+    }
+    .surface {
+        border-radius: 6px;
+        overflow: hidden;
+        background: #181818;
+        box-shadow: rgba(0, 0, 0, 0.75) 0 3px 10px;
+    }
+    .big .film {
+        position: relative;
+        height: 499px;
+        border-radius: 6px 6px 0 0;
+        overflow: hidden;
+    }
+    .big .film > img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+    }
+    .fade {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(0deg, #181818, #0000 50%);
+    }
+    .name {
+        position: absolute;
+        left: 48px;
+        bottom: 60px;
+        width: 354px;
+    }
+    .name img {
+        width: 354px;
+        height: 142px;
+    }
+    .play {
+        background: #fff;
+        color: #000;
+        border-radius: 4px;
+        display: inline-block;
+        padding: 9px 24px;
+        margin-right: 10px;
+    }
+    .info {
+        line-height: 24px;
+        color: #ddd;
+    }
+    .big .info {
+        padding: 0 48px;
+    }
+    .two {
+        display: grid;
+        grid-template-columns: 2fr 1fr;
+        gap: 32px;
+        font-size: 14px;
+    }
+    .grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 18px;
+    }
+    .film3 {
+        background: #2f2f2f;
+        border-radius: 4px;
+        overflow: hidden;
+        height: 354px;
+        position: relative;
+    }
+    .film3 img {
+        width: 100%;
+        height: 140px;
+        display: block;
+    }
+    .film3 p {
+        margin: 12px;
+        font-size: 14px;
+        color: #d2d2d2;
+    }
+    .film3 em {
+        position: absolute;
+        top: 8px;
+        right: 12px;
+        font: bold 16px Helvetica;
+        text-shadow: 0 1px 3px #000;
+    }
+    .line {
+        height: 96px;
+        margin-top: -60px;
+        position: relative;
+        background: linear-gradient(to top, #181818 0, #1818187f 50%, #0000);
+        border-bottom: 2px solid #404040;
+    }
+</style>
+<div id="m"></div>
+<div id="state"></div>
+<header>
+    <span><b>FILMS</b></span
+    ><span>Home</span><span>Series</span><span>Films</span><span>New &amp; Popular</span>
+</header>
+<main id="rows"></main>
+<div id="dark"></div>
+<div id="layer"></div>
 <script>
-const $ = (h, p) => { const t = document.createElement('div'); t.innerHTML = h; const e = t.firstElementChild; p && p.append(e); return e }, pic = (n, w, h, q = '') => `picture-${n}-${w}x${h}.jpg${q}`
-const words = 'A quiet town finds its past in a box of letters while two old friends race against the winter to repair the only bridge before the last boat leaves and nobody quite knows who began the fire'.split(' '), text = (n, k) => Array.from({ length: n }, (_, i) => words[(i * 7 + k * 5) % words.length]).join(' ')
-for (let r = 0; r < 14; r++) { $(`<h2>Row number ${r + 1} of the films</h2>`, rows); const d = $('<div class=row></div>', rows); for (let i = 0; i < 7; i++) $(`<span class=tag><img src="${pic(r * 7 + i, 665, 374)}" data-n=${r * 7 + i}>${(r + i) % 3 ? '' : '<i>New Episode</i>'}</span>`, d) }
-const say = c => state.style.background = c, sign = '<svg viewBox="0 0 24 24" width=18 height=18><path fill="#fff" d="M11 11V2h2v9h9v2h-9v9h-2v-9H2v-2z"/></svg>'
-// Moves for ms from the first picture on; f gets 0 to 1
-const move = (ms, f, end) => { let t0 = 0; say('#008000'); requestAnimationFrame(function step(t) { t0 = t0 || t; const x = Math.min(1, (t - t0) / ms), y = 1 - (1 - x) ** 3; f(y); if (x < 1) requestAnimationFrame(step); else { end && end(); requestAnimationFrame(() => say('#0000ff')) } }) }
-let card = null, big = null, timer = 0
-function hover(img) {
-    if (big || card && card.of === img) return; leave(); const b = img.getBoundingClientRect(), n = img.dataset.n, x = Math.max(8, Math.min(innerWidth - 450, b.x + b.width / 2 - 216)), y = b.y + scrollY + b.height / 2 - 190
-    card = $(`<div class="pop mini" style="left:${x}px;top:${y}px;opacity:0;transform:scale(.667)"><div class=film><img src="${pic(n, 665, 374)}"><img src="${pic(n, 665, 374)}"></div><div class=info><div><b class="round play"></b><b class=round>${sign}</b><b class=round>${sign}</b><b class=round id=more>${sign}</b></div><p id=l1>Series &nbsp; 12 &nbsp; 5 Seasons</p><p id=l2>Dark &bull; Suspenseful &bull; Thriller</p></div></div>`, layer); card.of = img
-    const c = card, info = c.querySelector('.info'), l2 = c.querySelector('#l2'); c.onmouseleave = leave; c.querySelector('#more').onclick = () => open(c, n)
-    c.style.boxShadow = 'rgba(0,0,0,.75) 0 3px 10px'
-    move(420, y => { c.style.transform = `scale(${.667 + .333 * y}) translateY(${10 * (1 - y)}px)`; c.style.opacity = Math.min(1, y * 3); info.style.opacity = Math.min(1, y * 1.6); l2.style.opacity = y })
-}
-function leave() { clearTimeout(timer); if (!card) return; const c = card; card = null; c.style.boxShadow = 'none'; move(200, y => { c.style.transform = `scale(${1 - .333 * y})`; c.style.opacity = 1 - y }, () => c.remove()) }
-function open(from, n) {
-    const film3 = i => `<div class=film3><img src="${pic(i, 341, 192)}"><em>1h ${40 + i % 9}m</em><p><b class=round style="float:right">${sign}</b><b>2003</b></p><p style="clear:right">${text(26, i)}</p></div>`, b = from.getBoundingClientRect(); from.remove(); card = null
-    big = $(`<div class="pop big" style="left:${(innerWidth - 886) / 2}px;top:${scrollY + 42}px"><div class=surface><div class=film><img src="${pic(n, 665, 374)}"><img src="${pic(n, 848, 477, '?art')}"><div class=fade></div><div class=name><img src="name-${n}.png"><p><span class=play>&#9654; Play</span><b class=round>${sign}</b><b class=round>${sign}</b></p></div></div>
+    const $ = (h, p) => {
+            const t = document.createElement("div");
+            t.innerHTML = h;
+            const e = t.firstElementChild;
+            p && p.append(e);
+            return e;
+        },
+        pic = (n, w, h, q = "") => `picture-${n}-${w}x${h}.jpg${q}`;
+    const words =
+            "A quiet town finds its past in a box of letters while two old friends race against the winter to repair the only bridge before the last boat leaves and nobody quite knows who began the fire".split(
+                " ",
+            ),
+        text = (n, k) => Array.from({ length: n }, (_, i) => words[(i * 7 + k * 5) % words.length]).join(" ");
+    for (let r = 0; r < 14; r++) {
+        $(`<h2>Row number ${r + 1} of the films</h2>`, rows);
+        const d = $("<div class=row></div>", rows);
+        for (let i = 0; i < 7; i++)
+            $(
+                `<span class=tag><img src="${pic(r * 7 + i, 665, 374)}" data-n=${r * 7 + i}>${(r + i) % 3 ? "" : "<i>New Episode</i>"}</span>`,
+                d,
+            );
+    }
+    const say = (c) => (state.style.background = c),
+        sign =
+            '<svg viewBox="0 0 24 24" width=18 height=18><path fill="#fff" d="M11 11V2h2v9h9v2h-9v9h-2v-9H2v-2z"/></svg>';
+    // Moves for ms from the first picture on; f gets 0 to 1
+    const move = (ms, f, end) => {
+        let t0 = 0;
+        say("#008000");
+        requestAnimationFrame(function step(t) {
+            t0 = t0 || t;
+            const x = Math.min(1, (t - t0) / ms),
+                y = 1 - (1 - x) ** 3;
+            f(y);
+            if (x < 1) requestAnimationFrame(step);
+            else {
+                end && end();
+                requestAnimationFrame(() => say("#0000ff"));
+            }
+        });
+    };
+    let card = null,
+        big = null,
+        timer = 0;
+    function hover(img) {
+        if (big || (card && card.of === img)) return;
+        leave();
+        const b = img.getBoundingClientRect(),
+            n = img.dataset.n,
+            x = Math.max(8, Math.min(innerWidth - 450, b.x + b.width / 2 - 216)),
+            y = b.y + scrollY + b.height / 2 - 190;
+        card = $(
+            `<div class="pop mini" style="left:${x}px;top:${y}px;opacity:0;transform:scale(.667)"><div class=film><img src="${pic(n, 665, 374)}"><img src="${pic(n, 665, 374)}"></div><div class=info><div><b class="round play"></b><b class=round>${sign}</b><b class=round>${sign}</b><b class=round id=more>${sign}</b></div><p id=l1>Series &nbsp; 12 &nbsp; 5 Seasons</p><p id=l2>Dark &bull; Suspenseful &bull; Thriller</p></div></div>`,
+            layer,
+        );
+        card.of = img;
+        const c = card,
+            info = c.querySelector(".info"),
+            l2 = c.querySelector("#l2");
+        c.onmouseleave = leave;
+        c.querySelector("#more").onclick = () => open(c, n);
+        c.style.boxShadow = "rgba(0,0,0,.75) 0 3px 10px";
+        move(420, (y) => {
+            c.style.transform = `scale(${0.667 + 0.333 * y}) translateY(${10 * (1 - y)}px)`;
+            c.style.opacity = Math.min(1, y * 3);
+            info.style.opacity = Math.min(1, y * 1.6);
+            l2.style.opacity = y;
+        });
+    }
+    function leave() {
+        clearTimeout(timer);
+        if (!card) return;
+        const c = card;
+        card = null;
+        c.style.boxShadow = "none";
+        move(
+            200,
+            (y) => {
+                c.style.transform = `scale(${1 - 0.333 * y})`;
+                c.style.opacity = 1 - y;
+            },
+            () => c.remove(),
+        );
+    }
+    function open(from, n) {
+        const film3 = (i) =>
+                `<div class=film3><img src="${pic(i, 341, 192)}"><em>1h ${40 + (i % 9)}m</em><p><b class=round style="float:right">${sign}</b><b>2003</b></p><p style="clear:right">${text(26, i)}</p></div>`,
+            b = from.getBoundingClientRect();
+        from.remove();
+        card = null;
+        big = $(
+            `<div class="pop big" style="left:${(innerWidth - 886) / 2}px;top:${scrollY + 42}px"><div class=surface><div class=film><img src="${pic(n, 665, 374)}"><img src="${pic(n, 848, 477, "?art")}"><div class=fade></div><div class=name><img src="name-${n}.png"><p><span class=play>&#9654; Play</span><b class=round>${sign}</b><b class=round>${sign}</b></p></div></div>
       <div class=info><div class=two><p><b>2003 &nbsp; 1h 47m</b><br><b style="font-size:18px">Last day to watch: 2 January</b><br>${text(34, 3)}</p><p>Cast: ${text(9, 1)}<br>Genres: ${text(5, 2)}<br>This film is: ${text(3, 4)}</p></div>
-      <h2>Collection</h2><div class=grid>${[1, 2, 3, 4, 5, 6].map(film3).join('')}</div><div class=line></div><h2>More Like This</h2><div class=grid>${[7, 8, 9, 10, 11, 12, 13, 14, 15].map(film3).join('')}</div><div class=line></div><h2>About</h2><p>${text(80, 5)}</p></div></div></div>`, layer)
-    const p = big; dark.style.display = 'block'; p.style.transform = `scale(.5) translateY(${b.y - 60}px)`
-    // Its place moves by parts of a point, as sites' scripts have it: WebKit paints a layer again whenever that part changes
-    const x0 = b.x + b.width / 2 - 443 - scrollX, x1 = (innerWidth - 885.62) / 2; p.style.width = '885.62px'; p.style.transformOrigin = '50% 0'
-    move(450, y => { p.style.left = x0 + (x1 - x0) * y + 'px'; p.style.transform = `translateX(0px) translateY(${(b.y - 60) * (1 - y)}px) scale(${.4878 + .5122 * y}) translateZ(0px)`; dark.style.opacity = .7 * y })
-}
-function shut() { if (!big) return; const p = big, x0 = parseFloat(p.style.left); big = null; move(300, y => { p.style.left = x0 + 90.37 * y + 'px'; p.style.transform = `translateY(${120 * y}px) scale(${1 - .5 * y}) translateZ(0px)`; p.style.opacity = 1 - y; dark.style.opacity = .7 * (1 - y) }, () => { p.remove(); dark.style.display = 'none' }) }
-rows.addEventListener('mouseover', e => { clearTimeout(timer); if (e.target.dataset.n) timer = setTimeout(hover, 300, e.target); else if (!e.target.closest('.pop')) leave() })
-addEventListener('keydown', e => e.key === 'Escape' && shut())
+      <h2>Collection</h2><div class=grid>${[1, 2, 3, 4, 5, 6].map(film3).join("")}</div><div class=line></div><h2>More Like This</h2><div class=grid>${[7, 8, 9, 10, 11, 12, 13, 14, 15].map(film3).join("")}</div><div class=line></div><h2>About</h2><p>${text(80, 5)}</p></div></div></div>`,
+            layer,
+        );
+        const p = big;
+        dark.style.display = "block";
+        p.style.transform = `scale(.5) translateY(${b.y - 60}px)`;
+        // Its place moves by parts of a point, as sites' scripts have it: WebKit paints a layer again whenever
+        // that part changes
+        const x0 = b.x + b.width / 2 - 443 - scrollX,
+            x1 = (innerWidth - 885.62) / 2;
+        p.style.width = "885.62px";
+        p.style.transformOrigin = "50% 0";
+        move(450, (y) => {
+            p.style.left = x0 + (x1 - x0) * y + "px";
+            p.style.transform = `translateX(0px) translateY(${(b.y - 60) * (1 - y)}px) scale(${0.4878 + 0.5122 * y}) translateZ(0px)`;
+            dark.style.opacity = 0.7 * y;
+        });
+    }
+    function shut() {
+        if (!big) return;
+        const p = big,
+            x0 = parseFloat(p.style.left);
+        big = null;
+        move(
+            300,
+            (y) => {
+                p.style.left = x0 + 90.37 * y + "px";
+                p.style.transform = `translateY(${120 * y}px) scale(${1 - 0.5 * y}) translateZ(0px)`;
+                p.style.opacity = 1 - y;
+                dark.style.opacity = 0.7 * (1 - y);
+            },
+            () => {
+                p.remove();
+                dark.style.display = "none";
+            },
+        );
+    }
+    rows.addEventListener("mouseover", (e) => {
+        clearTimeout(timer);
+        if (e.target.dataset.n) timer = setTimeout(hover, 300, e.target);
+        else if (!e.target.closest(".pop")) leave();
+    });
+    addEventListener("keydown", (e) => e.key === "Escape" && shut());
 </script>

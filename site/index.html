@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cider: Safari on Windows</title>
+<meta name="description" content="Apple's current Safari for Mac, running on Windows 11. An open-source project that Apple had nothing to do with.">
+<meta property="og:title" content="Safari is back on Windows">
+<meta property="og:description" content="Apple's current Safari for Mac, running on Windows 11. Apple had nothing to do with it.">
+<meta property="og:image" content="https://cider.euanh.com/card.png">
+<meta property="og:url" content="https://cider.euanh.com/">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="cider.svg" type="image/svg+xml">
+<link rel="preload" href="pixel.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<!-- icons.py -->
+<symbol id="i-glass" viewBox="0 0 16 16"><path fill="#16302b" d="M2 0h9v1h-9zM1 1h1v1h-1zM11 1h1v1h-1zM1 2h1v1h-1zM11 2h1v1h-1zM1 3h1v1h-1zM11 3h1v1h-1zM1 4h1v1h-1zM11 4h1v1h-1zM1 5h1v1h-1zM11 5h1v1h-1zM1 6h1v1h-1zM11 6h1v1h-1zM2 7h1v1h-1zM10 7h2v1h-2zM2 8h1v1h-1zM10 8h1v1h-1zM12 8h1v1h-1zM3 9h1v1h-1zM9 9h2v1h-2zM12 9h3v1h-3zM4 10h1v1h-1zM8 10h1v1h-1zM15 10h1v1h-1zM5 11h1v1h-1zM7 11h1v1h-1zM15 11h1v1h-1zM5 12h1v1h-1zM7 12h1v1h-1zM15 12h1v1h-1zM4 13h2v1h-2zM7 13h1v1h-1zM15 13h1v1h-1zM3 14h1v1h-1zM8 14h1v1h-1zM14 14h1v1h-1zM3 15h11v1h-11z"/><path fill="#fffbe6" d="M2 1h1v1h-1zM10 1h1v1h-1zM2 2h1v1h-1zM10 2h1v1h-1zM2 3h1v1h-1zM10 3h1v1h-1zM2 4h1v1h-1zM10 4h1v1h-1zM2 5h1v1h-1zM10 5h1v1h-1zM2 6h1v1h-1zM10 6h1v1h-1zM3 7h1v1h-1zM9 7h1v1h-1zM3 8h1v1h-1zM9 8h1v1h-1zM4 9h1v1h-1zM8 9h1v1h-1zM5 10h3v1h-3zM6 11h1v1h-1zM6 12h1v1h-1zM6 13h1v1h-1zM4 14h4v1h-4z"/><path fill="#d5e8da" d="M3 1h7v1h-7zM3 2h7v1h-7z"/><path fill="#f7dc7a" d="M3 3h3v1h-3zM7 3h2v1h-2zM3 4h1v1h-1zM4 5h1v1h-1zM7 5h1v1h-1zM6 7h1v1h-1z"/><path fill="#e3ae35" d="M6 3h1v1h-1zM9 3h1v1h-1zM4 4h5v1h-5zM3 5h1v1h-1zM5 5h2v1h-2zM8 5h1v1h-1zM3 6h6v1h-6zM4 7h2v1h-2zM7 7h1v1h-1zM4 8h4v1h-4zM5 9h2v1h-2z"/><path fill="#b87614" d="M9 4h1v1h-1zM9 5h1v1h-1zM9 6h1v1h-1zM8 7h1v1h-1zM8 8h1v1h-1zM7 9h1v1h-1z"/><path fill="#86593a" d="M11 8h1v1h-1zM11 9h1v1h-1zM11 10h1v1h-1z"/><path fill="#d2342f" d="M9 10h2v1h-2zM12 10h3v1h-3zM8 11h5v1h-5zM14 11h1v1h-1zM8 12h5v1h-5zM14 12h1v1h-1zM8 13h7v1h-7zM9 14h5v1h-5z"/><path fill="#ff8f73" d="M13 11h1v1h-1zM13 12h1v1h-1z"/></symbol>
+<symbol id="i-install" viewBox="0 0 16 16"><path fill="#16302b" d="M6 0h4v1h-4zM6 1h1v1h-1zM9 1h1v1h-1zM6 2h1v1h-1zM9 2h1v1h-1zM6 3h1v1h-1zM9 3h1v1h-1zM3 4h4v1h-4zM9 4h4v1h-4zM4 5h1v1h-1zM11 5h1v1h-1zM5 6h1v1h-1zM10 6h1v1h-1zM6 7h1v1h-1zM9 7h1v1h-1zM0 8h16v1h-16zM0 9h1v1h-1zM15 9h1v1h-1zM0 10h1v1h-1zM15 10h1v1h-1zM0 11h16v1h-16zM0 12h1v1h-1zM15 12h1v1h-1zM0 13h1v1h-1zM15 13h1v1h-1zM0 14h16v1h-16z"/><path fill="#a5c452" d="M7 1h2v1h-2zM7 2h2v1h-2zM7 3h2v1h-2zM7 4h2v1h-2zM5 5h6v1h-6zM6 6h4v1h-4zM7 7h2v1h-2z"/><path fill="#e0a860" d="M1 9h14v1h-14zM1 12h14v1h-14z"/><path fill="#b57740" d="M1 10h14v1h-14zM1 13h14v1h-14z"/></symbol>
+<symbol id="i-works" viewBox="0 0 16 16"><path fill="#16302b" d="M5 0h6v1h-6zM2 1h4v1h-4zM10 1h4v1h-4zM2 2h1v1h-1zM5 2h6v1h-6zM13 2h1v1h-1zM2 3h1v1h-1zM13 3h1v1h-1zM2 4h1v1h-1zM13 4h1v1h-1zM2 5h1v1h-1zM13 5h1v1h-1zM2 6h1v1h-1zM13 6h1v1h-1zM2 7h1v1h-1zM13 7h1v1h-1zM2 8h1v1h-1zM13 8h1v1h-1zM2 9h1v1h-1zM13 9h1v1h-1zM2 10h1v1h-1zM13 10h1v1h-1zM2 11h1v1h-1zM13 11h1v1h-1zM2 12h1v1h-1zM13 12h1v1h-1zM2 13h1v1h-1zM13 13h1v1h-1zM2 14h1v1h-1zM13 14h1v1h-1zM2 15h12v1h-12z"/><path fill="#8fa09c" d="M6 1h4v1h-4z"/><path fill="#fffbe6" d="M3 2h2v1h-2zM11 2h2v1h-2zM3 3h10v1h-10zM3 4h8v1h-8zM3 5h7v1h-7zM12 5h1v1h-1zM3 6h1v1h-1zM6 6h3v1h-3zM11 6h2v1h-2zM3 7h2v1h-2zM7 7h1v1h-1zM10 7h3v1h-3zM3 8h3v1h-3zM9 8h4v1h-4zM3 9h4v1h-4zM8 9h5v1h-5zM3 10h10v1h-10zM3 11h1v1h-1zM11 11h2v1h-2zM3 12h10v1h-10zM3 13h1v1h-1zM9 13h4v1h-4zM3 14h10v1h-10z"/><path fill="#3b8a46" d="M11 4h2v1h-2zM10 5h2v1h-2zM4 6h2v1h-2zM9 6h2v1h-2zM5 7h2v1h-2zM8 7h2v1h-2zM6 8h3v1h-3zM7 9h1v1h-1z"/><path fill="#cfc8a8" d="M4 11h7v1h-7zM4 13h5v1h-5z"/></symbol>
+<symbol id="i-how" viewBox="0 0 16 16"><path fill="#86593a" d="M7 0h2v1h-2z"/><path fill="#16302b" d="M6 1h1v1h-1zM9 1h1v1h-1zM6 2h1v1h-1zM9 2h1v1h-1zM1 3h14v1h-14zM0 4h1v1h-1zM15 4h1v1h-1zM0 5h1v1h-1zM15 5h1v1h-1zM0 6h1v1h-1zM15 6h1v1h-1zM0 7h1v1h-1zM15 7h1v1h-1zM0 8h1v1h-1zM15 8h1v1h-1zM0 9h1v1h-1zM15 9h1v1h-1zM0 10h1v1h-1zM15 10h1v1h-1zM0 11h1v1h-1zM15 11h1v1h-1zM0 12h1v1h-1zM15 12h1v1h-1zM0 13h1v1h-1zM15 13h1v1h-1zM1 14h14v1h-14z"/><path fill="#d2342f" d="M7 1h2v1h-2zM7 2h2v1h-2zM1 8h14v1h-14z"/><path fill="#fffbe6" d="M1 4h14v1h-14zM1 5h14v1h-14zM1 6h1v1h-1zM3 6h2v1h-2zM7 6h3v1h-3zM11 6h2v1h-2zM14 6h1v1h-1zM4 7h1v1h-1zM8 7h1v1h-1zM12 7h1v1h-1z"/><path fill="#e0a860" d="M2 6h1v1h-1zM5 6h2v1h-2zM10 6h1v1h-1zM13 6h1v1h-1zM1 7h3v1h-3zM5 7h3v1h-3zM9 7h3v1h-3zM13 7h2v1h-2zM1 9h14v1h-14zM1 12h14v1h-14z"/><path fill="#b57740" d="M1 10h14v1h-14zM1 13h14v1h-14z"/><path fill="#f7dc7a" d="M1 11h14v1h-14z"/></symbol>
+<symbol id="i-source" viewBox="0 0 16 16"><path fill="#16302b" d="M1 1h14v1h-14zM0 2h1v1h-1zM15 2h1v1h-1zM0 3h16v1h-16zM0 4h1v1h-1zM15 4h1v1h-1zM0 5h1v1h-1zM15 5h1v1h-1zM0 6h1v1h-1zM15 6h1v1h-1zM0 7h1v1h-1zM15 7h1v1h-1zM0 8h1v1h-1zM15 8h1v1h-1zM0 9h1v1h-1zM15 9h1v1h-1zM0 10h1v1h-1zM15 10h1v1h-1zM0 11h1v1h-1zM15 11h1v1h-1zM0 12h1v1h-1zM15 12h1v1h-1zM1 13h14v1h-14z"/><path fill="#8fa09c" d="M1 2h11v1h-11zM13 2h1v1h-1z"/><path fill="#d2342f" d="M12 2h1v1h-1zM14 2h1v1h-1z"/><path fill="#23453f" d="M1 4h14v1h-14zM1 5h1v1h-1zM4 5h11v1h-11zM1 6h2v1h-2zM5 6h10v1h-10zM1 7h3v1h-3zM6 7h9v1h-9zM1 8h2v1h-2zM5 8h10v1h-10zM1 9h1v1h-1zM4 9h2v1h-2zM11 9h4v1h-4zM1 10h14v1h-14zM1 11h14v1h-14zM1 12h14v1h-14z"/><path fill="#a5c452" d="M2 5h2v1h-2zM3 6h2v1h-2zM4 7h2v1h-2zM3 8h2v1h-2zM2 9h2v1h-2z"/><path fill="#f7dc7a" d="M6 9h5v1h-5z"/></symbol>
+<symbol id="i-blog" viewBox="0 0 16 16"><path fill="#16302b" d="M2 0h12v1h-12zM1 1h1v1h-1zM14 1h1v1h-1zM0 2h1v1h-1zM15 2h1v1h-1zM0 3h1v1h-1zM15 3h1v1h-1zM0 4h1v1h-1zM15 4h1v1h-1zM0 5h1v1h-1zM15 5h1v1h-1zM0 6h1v1h-1zM15 6h1v1h-1zM0 7h1v1h-1zM15 7h1v1h-1zM0 8h1v1h-1zM15 8h1v1h-1zM0 9h1v1h-1zM15 9h1v1h-1zM0 10h1v1h-1zM15 10h1v1h-1zM0 11h1v1h-1zM15 11h1v1h-1zM0 12h1v1h-1zM15 12h1v1h-1zM0 13h1v1h-1zM15 13h1v1h-1zM1 14h1v1h-1zM14 14h1v1h-1zM2 15h12v1h-12z"/><path fill="#1f6b5a" d="M2 1h12v1h-12zM1 2h14v1h-14zM1 3h3v1h-3zM12 3h3v1h-3zM1 4h3v1h-3zM12 4h3v1h-3zM1 5h3v1h-3zM6 5h9v1h-9zM1 6h3v1h-3zM6 6h9v1h-9zM1 7h3v1h-3zM10 7h2v1h-2zM13 7h2v1h-2zM1 8h3v1h-3zM10 8h5v1h-5zM1 9h3v1h-3zM6 9h9v1h-9zM1 10h3v1h-3zM6 10h9v1h-9zM1 11h3v1h-3zM12 11h3v1h-3zM1 12h3v1h-3zM12 12h3v1h-3zM1 13h14v1h-14zM2 14h12v1h-12z"/><path fill="#fffbe6" d="M4 3h8v1h-8zM4 4h8v1h-8zM4 5h2v1h-2zM4 6h2v1h-2zM4 7h6v1h-6zM4 8h6v1h-6zM4 9h2v1h-2zM4 10h2v1h-2zM4 11h8v1h-8zM4 12h8v1h-8z"/><path fill="#a5c452" d="M12 7h1v1h-1z"/></symbol>
+<symbol id="i-panes" viewBox="0 0 16 16"><path fill="#16302b" d="M1 1h14v1h-14zM1 2h1v1h-1zM7 2h2v1h-2zM14 2h1v1h-1zM1 3h1v1h-1zM7 3h2v1h-2zM14 3h1v1h-1zM1 4h1v1h-1zM7 4h2v1h-2zM14 4h1v1h-1zM1 5h1v1h-1zM7 5h2v1h-2zM14 5h1v1h-1zM1 6h1v1h-1zM7 6h2v1h-2zM14 6h1v1h-1zM1 7h14v1h-14zM1 8h14v1h-14zM1 9h1v1h-1zM7 9h2v1h-2zM14 9h1v1h-1zM1 10h1v1h-1zM7 10h2v1h-2zM14 10h1v1h-1zM1 11h1v1h-1zM7 11h2v1h-2zM14 11h1v1h-1zM1 12h1v1h-1zM7 12h2v1h-2zM14 12h1v1h-1zM1 13h1v1h-1zM7 13h2v1h-2zM14 13h1v1h-1zM1 14h14v1h-14z"/><path fill="#6fb7ea" d="M2 2h5v1h-5zM9 2h5v1h-5zM2 3h1v1h-1zM9 3h1v1h-1zM2 4h1v1h-1zM9 4h1v1h-1zM2 5h1v1h-1zM9 5h1v1h-1zM2 9h5v1h-5zM9 9h5v1h-5zM2 10h1v1h-1zM9 10h1v1h-1zM2 11h1v1h-1zM9 11h1v1h-1zM2 12h1v1h-1zM9 12h1v1h-1z"/><path fill="#3f8fd0" d="M3 3h4v1h-4zM10 3h4v1h-4zM3 4h4v1h-4zM10 4h4v1h-4zM3 5h4v1h-4zM10 5h4v1h-4zM2 6h5v1h-5zM9 6h5v1h-5zM3 10h4v1h-4zM10 10h4v1h-4zM3 11h4v1h-4zM10 11h4v1h-4zM3 12h4v1h-4zM10 12h4v1h-4zM2 13h5v1h-5zM9 13h5v1h-5z"/></symbol>
+<symbol id="i-side" viewBox="0 0 11 11"><path fill="currentColor" d="M0 1h11v1h-11zM0 2h1v1h-1zM3 2h1v1h-1zM10 2h1v1h-1zM0 3h2v1h-2zM3 3h1v1h-1zM10 3h1v1h-1zM0 4h1v1h-1zM3 4h1v1h-1zM10 4h1v1h-1zM0 5h2v1h-2zM3 5h1v1h-1zM10 5h1v1h-1zM0 6h1v1h-1zM3 6h1v1h-1zM10 6h1v1h-1zM0 7h1v1h-1zM3 7h1v1h-1zM10 7h1v1h-1zM0 8h11v1h-11z"/></symbol>
+<symbol id="i-back" viewBox="0 0 11 11"><path fill="currentColor" d="M6 0h2v1h-2zM5 1h2v1h-2zM4 2h2v1h-2zM3 3h2v1h-2zM2 4h2v1h-2zM1 5h2v1h-2zM2 6h2v1h-2zM3 7h2v1h-2zM4 8h2v1h-2zM5 9h2v1h-2zM6 10h2v1h-2z"/></symbol>
+<symbol id="i-next" viewBox="0 0 11 11"><path fill="currentColor" d="M3 0h2v1h-2zM4 1h2v1h-2zM5 2h2v1h-2zM6 3h2v1h-2zM7 4h2v1h-2zM8 5h2v1h-2zM7 6h2v1h-2zM6 7h2v1h-2zM5 8h2v1h-2zM4 9h2v1h-2zM3 10h2v1h-2z"/></symbol>
+<symbol id="i-again" viewBox="0 0 11 11"><path fill="currentColor" d="M4 0h4v1h-4zM9 0h1v1h-1zM3 1h1v1h-1zM8 1h2v1h-2zM2 2h1v1h-1zM7 2h3v1h-3zM1 3h1v1h-1zM1 4h1v1h-1zM1 5h1v1h-1zM9 5h1v1h-1zM1 6h1v1h-1zM9 6h1v1h-1zM2 7h1v1h-1zM8 7h1v1h-1zM3 8h1v1h-1zM7 8h1v1h-1zM4 9h3v1h-3z"/></symbol>
+<symbol id="i-down" viewBox="0 0 11 11"><path fill="currentColor" d="M4 0h3v1h-3zM4 1h3v1h-3zM4 2h3v1h-3zM4 3h3v1h-3zM2 4h7v1h-7zM3 5h5v1h-5zM4 6h3v1h-3zM5 7h1v1h-1zM1 9h9v1h-9zM1 10h9v1h-9z"/></symbol>
+<symbol id="i-share" viewBox="0 0 11 11"><path fill="currentColor" d="M5 0h1v1h-1zM4 1h3v1h-3zM3 2h1v1h-1zM5 2h1v1h-1zM7 2h1v1h-1zM5 3h1v1h-1zM5 4h1v1h-1zM1 5h2v1h-2zM5 5h1v1h-1zM8 5h2v1h-2zM1 6h1v1h-1zM5 6h1v1h-1zM9 6h1v1h-1zM1 7h1v1h-1zM9 7h1v1h-1zM1 8h1v1h-1zM9 8h1v1h-1zM1 9h1v1h-1zM9 9h1v1h-1zM1 10h9v1h-9z"/></symbol>
+<symbol id="i-plus" viewBox="0 0 11 11"><path fill="currentColor" d="M4 1h2v1h-2zM4 2h2v1h-2zM4 3h2v1h-2zM1 4h8v1h-8zM1 5h8v1h-8zM4 6h2v1h-2zM4 7h2v1h-2zM4 8h2v1h-2z"/></symbol>
+<symbol id="i-x" viewBox="0 0 11 11"><path fill="currentColor" d="M2 1h1v1h-1zM8 1h1v1h-1zM2 2h2v1h-2zM7 2h2v1h-2zM3 3h2v1h-2zM6 3h2v1h-2zM4 4h3v1h-3zM4 5h3v1h-3zM3 6h2v1h-2zM6 6h2v1h-2zM2 7h2v1h-2zM7 7h2v1h-2zM2 8h1v1h-1zM8 8h1v1h-1z"/></symbol>
+<!-- end -->
+</svg>
+
+<canvas id="scene" aria-hidden="true"></canvas>
+
+<nav class="icons" aria-label="Desktop">
+  <button data-open><svg class="big"><use href="#i-glass"/></svg>Not Safari</button>
+  <a href="@FILE@" download><svg class="big"><use href="#i-glass"/></svg>Cider Setup</a>
+  <a href="https://github.com/EuanHoll/cider"><svg class="big"><use href="#i-source"/></svg>Source code</a>
+</nav>
+
+<div class="window" id="window" role="region" aria-label="A pretend Safari window">
+  <header class="bar" id="bar">
+    <div class="lights"><button id="close" aria-label="Close"><i></i></button><button id="minimise" aria-label="Minimise"><i></i></button><button id="zoom" aria-label="Fill the screen"><i></i></button></div>
+    <div class="pill" id="p-side"><button id="side" aria-label="Sidebar" aria-expanded="false"><svg><use href="#i-side"/></svg></button></div>
+    <div class="pill"><button id="back" aria-label="Back"><svg><use href="#i-back"/></svg></button><button id="next" aria-label="Forward"><svg><use href="#i-next"/></svg></button></div>
+    <form class="pill address" id="go"><label for="address" class="hide">Address</label><input id="address" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="go" value="cider.euanh.com"><button type="button" id="again" aria-label="Reload"><svg><use href="#i-again"/></svg></button><b id="progress"></b></form>
+    <div class="pill" id="p-tools"><button id="downloads" aria-label="Downloads" aria-expanded="false"><svg><use href="#i-down"/></svg></button><button id="share" aria-label="Share"><svg><use href="#i-share"/></svg></button><button id="plus" aria-label="New tab"><svg><use href="#i-plus"/></svg></button></div>
+  </header>
+  <div class="tabs" id="tabs" role="tablist"></div>
+
+  <div class="middle">
+    <aside id="sidebar" hidden>
+      <h2>Bookmarks</h2>
+      <a href="#start"><svg class="big"><use href="#i-glass"/></svg>Cider</a><a href="#install"><svg class="big"><use href="#i-install"/></svg>Install it</a><a href="#works"><svg class="big"><use href="#i-works"/></svg>What works</a><a href="#how"><svg class="big"><use href="#i-how"/></svg>How it works</a>
+      <h2>Elsewhere</h2>
+      <a href="https://github.com/EuanHoll/cider"><svg class="big"><use href="#i-source"/></svg>Source code</a><a href="https://euanh.com"><svg class="big"><use href="#i-blog"/></svg>euanh.com</a>
+    </aside>
+
+    <main id="page" tabindex="-1">
+      <section id="start" data-title="Totally Real Safari" data-path="">
+        <div class="hero">
+          <div>
+            <h1>One of these is really Safari.</h1>
+            <p>Apple&rsquo;s current Safari for Mac, running on Windows&nbsp;11. It&rsquo;s the one without the&nbsp;pixels.</p>
+            <a class="get" href="@FILE@" download data-get>Download Cider</a>
+            <small>Free, @SIZE@ MB, for 64-bit Windows&nbsp;11. <span class="phone">You&rsquo;ll need a PC for this one.</span></small>
+          </div>
+          <figure><img src="safari.webp" width="1224" height="792" alt="The real Safari on Windows, with Wikipedia's article about cider open"><figcaption>The real one</figcaption></figure>
+        </div>
+        <h2>Favourites</h2>
+        <div class="favourites">
+          <a href="#install"><svg class="big"><use href="#i-install"/></svg>Install it</a>
+          <a href="#works"><svg class="big"><use href="#i-works"/></svg>What works</a>
+          <a href="#how"><svg class="big"><use href="#i-how"/></svg>How it works</a>
+          <a href="https://github.com/EuanHoll/cider"><svg class="big"><use href="#i-source"/></svg>Source code</a>
+          <a href="https://euanh.com"><svg class="big"><use href="#i-blog"/></svg>euanh.com</a>
+        </div>
+        <div class="two facts">
+          <div><h2>So what is this?</h2><p>Apple stopped making Safari for Windows in 2012. Cider gets the Mac version running there anyway, by standing in for the parts of a Mac that Safari expects. Apple had nothing to do with&nbsp;it.</p></div>
+          <div><h2>Privacy Report</h2><p class="report"><b>0</b><span>trackers. No cookies either, only a download button and some apples.</span></p></div>
+        </div>
+      </section>
+
+      <section id="install" data-title="Install it" data-path="/install">
+        <h1>Install it</h1>
+        <p class="lead">It&rsquo;s two downloads and a few clicks. You don&rsquo;t need a Mac or an administrator account.</p>
+        <ol class="steps">
+          <li><h2>Run Cider Setup</h2><p>It isn&rsquo;t signed, so Windows warns you. Choose <b>More info</b>, then <b>Run anyway</b>.</p><a class="get small" href="@FILE@" download>Download Cider</a></li>
+          <li><h2>Get Safari from Apple</h2><p>We can&rsquo;t include it, so setup links to Apple&rsquo;s own download, about 225&nbsp;MB. If Apple has deleted that version by now, use the second link, to the Internet Archive.</p><img src="setup.webp" width="580" height="250" alt="The first page of Cider Setup, with links to Apple and to the Internet Archive"></li>
+          <li><h2>Drop it on the setup window</h2><p>Setup makes sure the file is exactly as Apple signed it, shows Apple&rsquo;s licence and installs. That takes 2&nbsp;GB while it works and 1.2&nbsp;GB afterwards.</p></li>
+        </ol>
+        <p>Changed your mind? Remove it in Windows under Settings, Apps, Cider.</p>
+        <div class="note"><h2>Please don&rsquo;t bank with it</h2><p>There&rsquo;s one version and there won&rsquo;t be another. Security holes found in Safari from now on stay open here, so keep your usual browser for banking and passwords.</p><p>Apple&rsquo;s licence also allows this Safari on Apple hardware only. Running it on a PC is your decision.</p></div>
+        <h2>Checksum</h2>
+        <p>SHA-256 of Cider-Setup.exe<br><code>@SHA@</code></p>
+      </section>
+
+      <section id="works" data-title="What works" data-path="/works">
+        <h1>What works</h1>
+        <p class="lead">More than we expected. All of this was tried on one Windows 11 PC in December 2026.</p>
+        <div class="two">
+          <div><h2>Works</h2><ul class="yes"><li>Tabs, windows, bookmarks, history and downloads</li><li>Settings, Reader, and dark mode that follows Windows</li><li>YouTube, Twitch and Netflix</li><li>Passkeys, through Windows Hello</li><li>Saved passwords, locked to your Windows account</li><li>Selecting text inside pictures</li><li>Printing to PDF, copy and paste, dropping files in</li></ul></div>
+          <div><h2>Doesn&rsquo;t</h2><ul class="no"><li>iCloud, Apple Pay and anything that needs an Apple account</li><li>Being Windows&rsquo; default browser</li><li>Prime Video and Disney+ were never tried</li><li>Video calls work in tests, but not one real meeting was held on it</li><li>Quick window resizing trails a little behind the mouse</li><li>Heavy sites such as Figma are slower than elsewhere</li></ul></div>
+        </div>
+        <p><a href="https://github.com/EuanHoll/cider/blob/main/docs/status.md">The full list, with measurements</a></p>
+      </section>
+
+      <section id="how" data-title="How it works" data-path="/how">
+        <h1>How it works</h1>
+        <p class="lead">Safari&rsquo;s own code runs as it is on your processor. Everything it asks of a Mac gets answered by something else.</p>
+        <ol class="stack">
+          <li><b>Safari</b><span>Apple&rsquo;s app for Intel Macs, from your own download</span></li>
+          <li><b>Fixes and stand-ins</b><span>System libraries that were missing, and hundreds of small corrections</span></li>
+          <li><b>Darling</b><span>An open-source rewrite of macOS&rsquo;s libraries, made for Linux</span></li>
+          <li><b>Cider</b><span>Plays the Mac&rsquo;s kernel, and hands windows, sound and films to Windows</span></li>
+          <li><b>Windows 11</b><span>Believes it&rsquo;s running an ordinary program</span></li>
+        </ol>
+        <p>No virtual machine, no Linux and no Mac is involved. It&rsquo;s all <a href="https://github.com/EuanHoll/cider">on GitHub</a> under the GPLv3, finished and free to build on. It couldn&rsquo;t exist without <a href="https://www.darlinghq.org">Darling</a>.</p>
+      </section>
+
+      <section id="error" data-title="Failed to open page" hidden>
+        <div class="failed"><h1>This Safari Can&rsquo;t Open the Page</h1><p id="why"></p><a class="get" href="@FILE@" download data-get>Get the one that can</a></div>
+      </section>
+
+      <footer>Not made, approved or supported by Apple. Safari and macOS are Apple&rsquo;s trademarks, and Safari itself isn&rsquo;t in the download. Not related to the music player called Cider. Built on <a href="https://www.darlinghq.org">Darling</a>, and made by <a href="https://euanh.com">Euan</a>.</footer>
+    </main>
+  </div>
+
+  <div class="pop" id="pop" hidden><h2>Downloads</h2><a href="@FILE@" download data-get><svg class="big"><use href="#i-glass"/></svg><span><b>Cider-Setup.exe</b>@SIZE@ MB</span><svg><use href="#i-down"/></svg></a></div>
+</div>
+
+<div class="start" id="menu" hidden><a href="@FILE@" download><svg class="big"><use href="#i-glass"/></svg>Cider Setup</a><button data-open><svg class="big"><use href="#i-glass"/></svg>Not Safari</button><a href="https://github.com/EuanHoll/cider"><svg class="big"><use href="#i-source"/></svg>Source code</a><a href="https://euanh.com"><svg class="big"><use href="#i-blog"/></svg>euanh.com</a></div>
+<div class="taskbar">
+  <div><button id="begin" aria-label="Start" aria-expanded="false"><svg class="big"><use href="#i-panes"/></svg></button><button id="task" aria-label="Not Safari"><svg class="big"><use href="#i-glass"/></svg></button></div>
+  <time id="clock"></time>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script src="scene.js"></script>
+<script src="page.js"></script>
+</body>
+</html>

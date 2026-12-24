@@ -1,0 +1,9 @@
+#include <winver.h>
+// Setup puts Safari's icon in the place of this one, from the user's own copy (`dress` in setup/install.cpp)
+1 ICON "../logo/cider.ico"
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+BEGIN
+  BLOCK "StringFileInfo" { BLOCK "040904b0" { VALUE "FileDescription", "Safari" VALUE "ProductName", "Cider" VALUE "FileVersion", "0.1" } }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
+END

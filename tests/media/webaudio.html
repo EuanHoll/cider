@@ -1,8 +1,31 @@
-<!doctype html><meta charset=utf-8><title>Web Audio</title><style>body{font:13px sans-serif;margin:8px;min-height:90vh}</style>
-<p>Click anywhere: four seconds at 880 Hz from Web Audio.<pre id=log></pre><script src=report.js></script><script>
-const wait = s => new Promise(d => setTimeout(d, s * 1000)); say('READY')
-onclick = async () => {
-  onclick = null; const c = new AudioContext, o = c.createOscillator(), g = c.createGain(); g.gain.value = .2; o.frequency.value = 880; o.connect(g).connect(c.destination); o.start()
-  for (let i = 0; i < 5; i++) { await wait(1); say(c.state, 'at', c.currentTime.toFixed(2), 'rate', c.sampleRate) } o.stop(); say('DONE')
-}
+<!doctype html><meta charset="utf-8" /><title>Web Audio</title
+><style>
+    body {
+        font: 13px sans-serif;
+        margin: 8px;
+        min-height: 90vh;
+    }
+</style>
+<p>Click anywhere: four seconds at 880 Hz from Web Audio.</p>
+<pre id="log"></pre>
+<script src="report.js"></script>
+<script>
+    const wait = (s) => new Promise((d) => setTimeout(d, s * 1000));
+    say("READY");
+    onclick = async () => {
+        onclick = null;
+        const c = new AudioContext(),
+            o = c.createOscillator(),
+            g = c.createGain();
+        g.gain.value = 0.2;
+        o.frequency.value = 880;
+        o.connect(g).connect(c.destination);
+        o.start();
+        for (let i = 0; i < 5; i++) {
+            await wait(1);
+            say(c.state, "at", c.currentTime.toFixed(2), "rate", c.sampleRate);
+        }
+        o.stop();
+        say("DONE");
+    };
 </script>

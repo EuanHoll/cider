@@ -1,5 +1,50 @@
-<!doctype html><title>gradients</title><style>body{margin:8px;background:#fff}div{display:inline-block;width:150px;height:110px;margin:5px}</style><script>
-for(const b of ['radial-gradient(red,blue)','radial-gradient(circle at 20% 30%,#f80,#08f8 60%,#0f0)','radial-gradient(ellipse at bottom,#0000 30%,#000 31%,#ff0)','repeating-radial-gradient(#fff,#000 20px)','radial-gradient(closest-side,red 50%,#0000 50%)','radial-gradient(40px 20px,#0a0,#fff0)','radial-gradient(circle at 200% 50%,red,blue)','conic-gradient(red,yellow,lime,aqua,blue,magenta,red)','conic-gradient(from 45deg at 30% 60%,#000,#fff)','conic-gradient(#f00 25%,#0f0 0 50%,#00f 0 75%,#ff0 0)','repeating-conic-gradient(#ccc 0 25%,#fff 0 50%) 0 0/20px 20px','repeating-conic-gradient(from 10deg,#03a 0 15deg,#fff0 0 30deg)','linear-gradient(red,blue)','conic-gradient(#0008,#f008)']){const d=document.createElement('div');d.style.background=b;document.write(d.outerHTML)}
-document.write('<div style="background:conic-gradient(red,blue,red);border-radius:50%;transform:rotate(30deg) scale(.8)"></div><div style="background:radial-gradient(red,blue);opacity:.5;border-radius:30px"></div><canvas id=c width=640 height=110 style="margin:5px"></canvas>');
-const g=c.getContext('2d'),f=(x,G)=>{G.addColorStop(0,'#f00');G.addColorStop(.5,'#ff0');G.addColorStop(1,'#00f');g.fillStyle=G;g.fillRect(x,0,150,110)};f(0,g.createRadialGradient(50,50,10,100,60,50));f(160,g.createRadialGradient(190,55,20,280,55,20));f(320,g.createRadialGradient(360,55,0,420,55,40));f(480,g.createConicGradient(1,555,55));
+<!doctype html><title>gradients</title
+><style>
+    body {
+        margin: 8px;
+        background: #fff;
+    }
+    div {
+        display: inline-block;
+        width: 150px;
+        height: 110px;
+        margin: 5px;
+    }
+</style>
+<script>
+    for (const b of [
+        "radial-gradient(red,blue)",
+        "radial-gradient(circle at 20% 30%,#f80,#08f8 60%,#0f0)",
+        "radial-gradient(ellipse at bottom,#0000 30%,#000 31%,#ff0)",
+        "repeating-radial-gradient(#fff,#000 20px)",
+        "radial-gradient(closest-side,red 50%,#0000 50%)",
+        "radial-gradient(40px 20px,#0a0,#fff0)",
+        "radial-gradient(circle at 200% 50%,red,blue)",
+        "conic-gradient(red,yellow,lime,aqua,blue,magenta,red)",
+        "conic-gradient(from 45deg at 30% 60%,#000,#fff)",
+        "conic-gradient(#f00 25%,#0f0 0 50%,#00f 0 75%,#ff0 0)",
+        "repeating-conic-gradient(#ccc 0 25%,#fff 0 50%) 0 0/20px 20px",
+        "repeating-conic-gradient(from 10deg,#03a 0 15deg,#fff0 0 30deg)",
+        "linear-gradient(red,blue)",
+        "conic-gradient(#0008,#f008)",
+    ]) {
+        const d = document.createElement("div");
+        d.style.background = b;
+        document.write(d.outerHTML);
+    }
+    document.write(
+        '<div style="background:conic-gradient(red,blue,red);border-radius:50%;transform:rotate(30deg) scale(.8)"></div><div style="background:radial-gradient(red,blue);opacity:.5;border-radius:30px"></div><canvas id=c width=640 height=110 style="margin:5px"></canvas>',
+    );
+    const g = c.getContext("2d"),
+        f = (x, G) => {
+            G.addColorStop(0, "#f00");
+            G.addColorStop(0.5, "#ff0");
+            G.addColorStop(1, "#00f");
+            g.fillStyle = G;
+            g.fillRect(x, 0, 150, 110);
+        };
+    f(0, g.createRadialGradient(50, 50, 10, 100, 60, 50));
+    f(160, g.createRadialGradient(190, 55, 20, 280, 55, 20));
+    f(320, g.createRadialGradient(360, 55, 0, 420, 55, 40));
+    f(480, g.createConicGradient(1, 555, 55));
 </script>

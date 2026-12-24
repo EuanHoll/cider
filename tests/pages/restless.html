@@ -1,2 +1,23 @@
-<!doctype html><title>restless</title><p>This page changes its title, its address and its icon all the time, and loads things, like a page that is still loading. Typing in the address field must not notice.
-<script>let n=0;setInterval(()=>{n++;document.title='title '+n;if(n%3==0)history.replaceState(0,'','#'+n);if(n%7==0){let i=new Image;i.src='nothing'+n+'.png'}if(n%40==0){let f=document.createElement('iframe');f.src='scripts.html?'+n;document.body.append(f);setTimeout(()=>f.remove(),900)}},40)</script>
+<!doctype html><title>restless</title>
+<p>
+    This page changes its title, its address and its icon all the time, and loads things, like a page that is still
+    loading. Typing in the address field must not notice.
+    <script>
+        let n = 0;
+        setInterval(() => {
+            n++;
+            document.title = "title " + n;
+            if (n % 3 == 0) history.replaceState(0, "", "#" + n);
+            if (n % 7 == 0) {
+                let i = new Image();
+                i.src = "nothing" + n + ".png";
+            }
+            if (n % 40 == 0) {
+                let f = document.createElement("iframe");
+                f.src = "scripts.html?" + n;
+                document.body.append(f);
+                setTimeout(() => f.remove(), 900);
+            }
+        }, 40);
+    </script>
+</p>
