@@ -7,7 +7,6 @@ connection; the page is on localhost. The box is left as it was found.
 
 import atexit
 import http.server
-import os
 import pathlib
 import plistlib
 import re
@@ -17,9 +16,10 @@ import sys
 import threading
 import time
 
+from home import library
+
 here = pathlib.Path(__file__).resolve().parent
-LIBRARY = here.parent / 'root/Users' / os.environ['USERNAME'].lower() / 'Library'
-SETTINGS = LIBRARY / 'Preferences/com.apple.SafariTechnologyPreview.plist'
+SETTINGS = library / 'Preferences/com.apple.SafariTechnologyPreview.plist'
 ok = []
 came = []
 pages = []

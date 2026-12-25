@@ -85,14 +85,14 @@ What this build does, looked at with small sites on this computer (`127.0.0.1` a
 
 ## The test
 
-`python native/tests/sandbox.py` (first `scripts/build-media-tests.sh attack`) puts a library (`tests/attack.c`) into the page's process that plays the attacker, with the Mac's calls and with Windows' own past them, and lists what works.
+`python native/tests/sandbox.py` (first `native/scripts/build-media-tests.sh attack`) puts a library (`native/tests/attack.c`) into the page's process that plays the attacker, with the Mac's calls and with Windows' own past them, and lists what works.
 `--before` does it with nobody shut in, `--all` also shows what was refused. It touches only files that it made itself; it opens the clipboard but does not read it.
 
 `python native/tests/files.py` checks the other half, that pages still can do what they should: web fonts, WebGL, sound, sending files from the file dialog, downloads with Windows' mark, storage that is there after a new start, printing. `python native/tests/storage.py` checks what sites store (localStorage, IndexedDB, Cache API, private files): there again after visits elsewhere and a new start, each site's for itself, gone when deleted.
 
 ## Calls
 
-With pages and network shut in, calls between browsers work (`tests/webrtc.py`): the network's process gets its UDP sockets from the server, and the process for graphics opens camera and microphone after Safari has asked. A page's process can open neither itself, as Windows opens no device for it.
+With pages and network shut in, calls between browsers work (`native/tests/webrtc.py`): the network's process gets its UDP sockets from the server, and the process for graphics opens camera and microphone after Safari has asked. A page's process can open neither itself, as Windows opens no device for it.
 
 ## What it costs
 

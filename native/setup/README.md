@@ -46,7 +46,7 @@ Sixteen small pictures and pages of Darling's WebKit are the same as in Apple's 
 
 `CIDER_SETUP=build\dist\Cider Setup.exe` tries the window with the folder instead of the one file.
 
-`root` is a folder made by `scripts/get-root.sh` and `get-safari.sh`; Safari's files must be the same as there. Windows stay in the background; pictures of them are in `build\test\pictures`.
+`root` is a folder made by `native/scripts/get-root.sh` and `get-safari.sh`; Safari's files must be the same as there. Windows stay in the background; pictures of them are in `build\test\pictures`.
 
 ## Not done
 

@@ -5,20 +5,16 @@ python native/tests/filmtry.py
 
 import atexit
 import http.server
-import os
 import pathlib
 import plistlib
 import sys
 import threading
 import time
 
+from home import library
+
 here = pathlib.Path(__file__).resolve().parent
-PL = (
-    here.parent
-    / 'root/Users'
-    / os.environ['USERNAME'].lower()
-    / 'Library/Preferences/com.apple.SafariTechnologyPreview.plist'
-)
+PL = library / 'Preferences/com.apple.SafariTechnologyPreview.plist'
 names = 'CiderUserAgents', 'CiderFilmSites', 'IncludeDevelopMenu'
 was = {k: v for k, v in plistlib.load(open(PL, 'rb')).items() if k in names}
 

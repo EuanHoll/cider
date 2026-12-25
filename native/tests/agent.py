@@ -3,7 +3,6 @@ which browser each request says it is.
 python native/tests/agent.py
 """
 
-import os
 import socket
 import sys
 import threading
@@ -13,9 +12,10 @@ import time
 import pathlib
 import atexit
 
+from home import library
+
 here = pathlib.Path(__file__).resolve().parent
-R = here.parent / 'root/Users' / os.environ['USERNAME'].lower() / 'Library'
-PL = R / 'Preferences/com.apple.SafariTechnologyPreview.plist'
+PL = library / 'Preferences/com.apple.SafariTechnologyPreview.plist'
 
 
 def pref(f):

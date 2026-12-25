@@ -107,9 +107,7 @@ h2,
 .pop,
 .get,
 .toast,
-.report b,
 .stack b,
-figcaption,
 aside {
     font-family: Pixel, monospace;
     font-weight: 400;
@@ -196,10 +194,10 @@ time {
     left: 50%;
     bottom: 60px;
     translate: -50% 0;
-    width: 400px;
+    width: 300px;
     padding: 20px 14px;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(3, 1fr);
     gap: 6px;
     background: #1f4a40;
     color: #fffbe6;
@@ -665,20 +663,6 @@ main p b {
         0 22px 50px -8px #0b1f1a80,
         0 4px 14px #0b1f1a40;
 }
-figcaption {
-    position: absolute;
-    left: -22px;
-    bottom: 26px;
-    background: var(--gold);
-    color: #16302b;
-    --line: #16302b;
-    font-size: 25px;
-    line-height: 1;
-    padding: 6px 13px 9px;
-    box-shadow:
-        var(--edge),
-        inset 0 -3px 0 var(--gold-dark);
-}
 .get {
     display: inline-block;
     background: var(--gold);
@@ -743,16 +727,6 @@ figcaption {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 48px;
-}
-.report {
-    display: flex;
-    align-items: center;
-    gap: 20px;
-}
-.report b {
-    font-size: 110px;
-    line-height: 0.8;
-    color: light-dark(#3b8a46, #8fc46a);
 }
 .steps {
     list-style: none;
@@ -1017,10 +991,6 @@ footer::before {
     .hero {
         grid-template-columns: 1fr;
         padding-top: 30px;
-    }
-    figcaption {
-        left: 14px;
-        bottom: -14px;
     }
     main section {
         padding-bottom: 24px;

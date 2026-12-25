@@ -118,7 +118,9 @@ Each source file begins with a line on what it is for. Good places to start read
 - `compat/sow.h` and `compat/fixes.m` show how Darling's classes are changed without changing Darling.
 - `media/films.m` is AVFoundation's player for Safari, `native/appkit/AppKit.m` where AppKit meets Windows.
 
-A first version ran in WSL; the git history has it (`Safari.cmd` and `desktop/`, until 24 December 2026).
+A first version ran in WSL. The first commits have it (`Safari.cmd` and `desktop/`).
+
+The history is shortened: about 660 commits, made from 22 to 25 December 2026, became six. Each one is the project as it was at that moment, with the licence added.
 
 ## If you build on it
 
@@ -126,11 +128,10 @@ A first version ran in WSL; the git history has it (`Safari.cmd` and `desktop/`,
 - No disassembling Apple's code. Darling does not accept fixes derived from it. Reading import tables, logs and crash backtraces is how the gaps were found; check Darling's `AGENTS.md` before sending something upstream.
 - A stub is a to-do marker. It logs `[gap]` when hit and does nothing useful.
 - Formatting is done by tools: clang-format 21 for C, C++ and Objective-C, ruff for Python, prettier for the site and shfmt (`-i 4`) for shell scripts. Their settings are in the top folder.
-  `git config blame.ignoreRevsFile .git-blame-ignore-revs` makes `git blame` skip the commits that only changed the layout.
 
 ## Licence
 
-[GPLv3](LICENSE), like Darling, for what was written here, with the [credit above](#credit-comes-first) as an additional term (section 7b); parts from others keep theirs, listed in [native/setup/licences.md](native/setup/licences.md). That list also names an open question about
+[GPLv3](LICENSE), like Darling, for what was written here, with the [credit above](#credit-comes-first) as an additional term (section 7b); parts from others keep theirs, listed in [native/setup/licences.md](native/setup/licences.md) and, for the site's fonts, [site/fonts.txt](site/fonts.txt). The first list also names an open question about
 `ciderserver.exe`, which joins GPLv3 code with Apple's open-source XNU code (APSL 2.0), as Darling does.
 
 Most of the code was written by Claude (Anthropic), directed and tested by a human.

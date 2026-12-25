@@ -6,15 +6,16 @@ python native/tests/passwords.py
 
 import atexit
 import http.server
-import os
 import pathlib
 import subprocess
 import sys
 import threading
 import urllib.parse
 
+from home import library
+
 here = pathlib.Path(__file__).resolve().parent
-kept = here.parent / 'root/Users' / os.environ['USERNAME'].lower() / 'Library/Keychains/Passwords.cider'
+kept = library / 'Keychains/Passwords.cider'
 aside = kept.with_suffix('.aside')
 sent = []
 ok = []

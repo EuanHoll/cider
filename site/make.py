@@ -28,6 +28,7 @@ for f in (
     'card.png',
     'pixel.woff2',
     'text.woff2',
+    'fonts.txt',
     'style.css',
     'page.js',
     'scene.js',

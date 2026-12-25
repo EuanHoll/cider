@@ -39,9 +39,8 @@
 <canvas id="scene" aria-hidden="true"></canvas>
 
 <nav class="icons" aria-label="Desktop">
-  <button data-open><svg class="big"><use href="#i-glass"/></svg>Not Safari</button>
-  <a href="@FILE@" download><svg class="big"><use href="#i-glass"/></svg>Cider Setup</a>
-  <a href="https://github.com/EuanHoll/cider"><svg class="big"><use href="#i-source"/></svg>Source code</a>
+  <button data-open><svg class="big"><use href="#i-glass"/></svg>Cider Setup</button>
+  <a href="https://github.com/EuanHoll/cider" target="_blank" rel="noopener"><svg class="big"><use href="#i-source"/></svg>Source code</a>
 </nav>
 
 <div class="window" id="window" role="region" aria-label="A pretend Safari window">
@@ -59,32 +58,29 @@
       <h2>Bookmarks</h2>
       <a href="#start"><svg class="big"><use href="#i-glass"/></svg>Cider</a><a href="#install"><svg class="big"><use href="#i-install"/></svg>Install it</a><a href="#works"><svg class="big"><use href="#i-works"/></svg>What works</a><a href="#how"><svg class="big"><use href="#i-how"/></svg>How it works</a>
       <h2>Elsewhere</h2>
-      <a href="https://github.com/EuanHoll/cider"><svg class="big"><use href="#i-source"/></svg>Source code</a><a href="https://euanh.com"><svg class="big"><use href="#i-blog"/></svg>euanh.com</a>
+      <a href="https://github.com/EuanHoll/cider" target="_blank" rel="noopener"><svg class="big"><use href="#i-source"/></svg>Source code</a><a href="https://euanh.com"><svg class="big"><use href="#i-blog"/></svg>euanh.com</a>
     </aside>
 
     <main id="page" tabindex="-1">
       <section id="start" data-title="Totally Real Safari" data-path="">
         <div class="hero">
           <div>
-            <h1>One of these is really Safari.</h1>
-            <p>Apple&rsquo;s current Safari for Mac, running on Windows&nbsp;11. It&rsquo;s the one without the&nbsp;pixels.</p>
+            <h1>Safari is back on Windows.</h1>
+            <p>Apple&rsquo;s current Safari for Mac, running on Windows&nbsp;11. You don&rsquo;t need a Mac or a virtual&nbsp;machine.</p>
             <a class="get" href="@FILE@" download data-get>Download Cider</a>
             <small>Free, @SIZE@ MB, for 64-bit Windows&nbsp;11. <span class="phone">You&rsquo;ll need a PC for this one.</span></small>
           </div>
-          <figure><img src="safari.webp" width="1224" height="792" alt="The real Safari on Windows, with Wikipedia's article about cider open"><figcaption>The real one</figcaption></figure>
+          <figure><img src="safari.webp" width="1224" height="792" alt="The real Safari on Windows, with Wikipedia's article about cider open"></figure>
         </div>
         <h2>Favourites</h2>
         <div class="favourites">
           <a href="#install"><svg class="big"><use href="#i-install"/></svg>Install it</a>
           <a href="#works"><svg class="big"><use href="#i-works"/></svg>What works</a>
           <a href="#how"><svg class="big"><use href="#i-how"/></svg>How it works</a>
-          <a href="https://github.com/EuanHoll/cider"><svg class="big"><use href="#i-source"/></svg>Source code</a>
+          <a href="https://github.com/EuanHoll/cider" target="_blank" rel="noopener"><svg class="big"><use href="#i-source"/></svg>Source code</a>
           <a href="https://euanh.com"><svg class="big"><use href="#i-blog"/></svg>euanh.com</a>
         </div>
-        <div class="two facts">
-          <div><h2>So what is this?</h2><p>Apple stopped making Safari for Windows in 2012. Cider gets the Mac version running there anyway, by standing in for the parts of a Mac that Safari expects. Apple had nothing to do with&nbsp;it.</p></div>
-          <div><h2>Privacy Report</h2><p class="report"><b>0</b><span>trackers. No cookies either, only a download button and some apples.</span></p></div>
-        </div>
+        <h2>So what is this?</h2><p>Apple stopped making Safari for Windows in 2012. Cider gets the Mac version running there anyway, by standing in for the parts of a Mac that Safari expects. Apple had nothing to do with&nbsp;it.</p>
       </section>
 
       <section id="install" data-title="Install it" data-path="/install">
@@ -103,7 +99,7 @@
 
       <section id="works" data-title="What works" data-path="/works">
         <h1>What works</h1>
-        <p class="lead">More than we expected. All of this was tried on one Windows 11 PC in December 2026.</p>
+        <p class="lead">More than we expected. This is how it was in December 2026.</p>
         <div class="two">
           <div><h2>Works</h2><ul class="yes"><li>Tabs, windows, bookmarks, history and downloads</li><li>Settings, Reader, and dark mode that follows Windows</li><li>YouTube, Twitch and Netflix</li><li>Passkeys, through Windows Hello</li><li>Saved passwords, locked to your Windows account</li><li>Selecting text inside pictures</li><li>Printing to PDF, copy and paste, dropping files in</li></ul></div>
           <div><h2>Doesn&rsquo;t</h2><ul class="no"><li>iCloud, Apple Pay and anything that needs an Apple account</li><li>Being Windows&rsquo; default browser</li><li>Prime Video and Disney+ were never tried</li><li>Video calls work in tests, but not one real meeting was held on it</li><li>Quick window resizing trails a little behind the mouse</li><li>Heavy sites such as Figma are slower than elsewhere</li></ul></div>
@@ -135,9 +131,9 @@
   <div class="pop" id="pop" hidden><h2>Downloads</h2><a href="@FILE@" download data-get><svg class="big"><use href="#i-glass"/></svg><span><b>Cider-Setup.exe</b>@SIZE@ MB</span><svg><use href="#i-down"/></svg></a></div>
 </div>
 
-<div class="start" id="menu" hidden><a href="@FILE@" download><svg class="big"><use href="#i-glass"/></svg>Cider Setup</a><button data-open><svg class="big"><use href="#i-glass"/></svg>Not Safari</button><a href="https://github.com/EuanHoll/cider"><svg class="big"><use href="#i-source"/></svg>Source code</a><a href="https://euanh.com"><svg class="big"><use href="#i-blog"/></svg>euanh.com</a></div>
+<div class="start" id="menu" hidden><button data-open><svg class="big"><use href="#i-glass"/></svg>Cider Setup</button><a href="https://github.com/EuanHoll/cider" target="_blank" rel="noopener"><svg class="big"><use href="#i-source"/></svg>Source code</a><a href="https://euanh.com"><svg class="big"><use href="#i-blog"/></svg>euanh.com</a></div>
 <div class="taskbar">
-  <div><button id="begin" aria-label="Start" aria-expanded="false"><svg class="big"><use href="#i-panes"/></svg></button><button id="task" aria-label="Not Safari"><svg class="big"><use href="#i-glass"/></svg></button></div>
+  <div><button id="begin" aria-label="Start" aria-expanded="false"><svg class="big"><use href="#i-panes"/></svg></button><button id="task" aria-label="Cider Setup"><svg class="big"><use href="#i-glass"/></svg></button></div>
   <time id="clock"></time>
 </div>
 <div class="toast" id="toast" role="status"></div>
